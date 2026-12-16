@@ -11,7 +11,6 @@ import {
   Modal,
   PluginSettingTab,
   Setting,
-  TFile,
   TFolder,
   debounce,
   type WorkspaceLeaf,
@@ -297,8 +296,8 @@ export class MindGraphView extends ItemView {
 
 /** Open a note at the passage when its text is still there, else at the top. */
 async function openAtPassage(app: App, path: string, passage?: string): Promise<void> {
-  const file = app.vault.getAbstractFileByPath(path);
-  if (!(file instanceof TFile)) return;
+  const file = app.vault.getFileByPath(path);
+  if (!file) return;
   const leaf = app.workspace.getLeaf(false);
   await leaf.openFile(file);
   if (!passage) return;

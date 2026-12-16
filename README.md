@@ -2,7 +2,7 @@
 
 Share chosen folders with [MindGraph](https://mindgraph.cloud) and see what relates to the note you're writing. Notes you don't share stay in your vault.
 
-> Status: in development. Not yet in the community directory.
+> Status: 0.1, Search only on MindGraph Cloud or your own MindGraph server.
 
 ## What it does
 
@@ -27,7 +27,7 @@ Sharing works only in a MindGraph Cloud organization with one member, because ot
 - **Uninstalling removes nothing from MindGraph.** To remove your notes from MindGraph first, use **Remove vault** in Settings.
 - **The secret check is a backstop.** Notes that look like they hold a password or key are skipped, but the check catches common key shapes, not every secret. Don't keep secrets in shared folders.
 
-## Install before the directory listing
+## Install from source
 
 On the computer where Obsidian runs, with Node.js 20 or later:
 
@@ -49,4 +49,4 @@ npm run build   # writes main.js
 
 `./scripts/install.sh` installs the build into a vault.
 
-Spec: `docs/plans/obsidian-plugin.md` in the MindGraph workspace.
+Releases: push an annotated tag equal to `manifest.json`'s version; `.github/workflows/release.yml` tests, builds, attests `main.js`, `manifest.json` and `styles.css`, and drafts the release.

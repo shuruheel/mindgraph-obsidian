@@ -68,8 +68,8 @@ export default class MindGraphPlugin extends Plugin {
         files: () =>
           this.app.vault.getMarkdownFiles().map((f) => ({ path: f.path, title: f.basename, mtime: f.stat.mtime })),
         read: (path) => {
-          const file = this.app.vault.getAbstractFileByPath(path);
-          if (!(file instanceof TFile)) return Promise.reject(new Error("missing"));
+          const file = this.app.vault.getFileByPath(path);
+          if (!file) return Promise.reject(new Error("missing"));
           return this.app.vault.cachedRead(file);
         },
       },

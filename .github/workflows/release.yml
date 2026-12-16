@@ -1,0 +1,37 @@
+name: release
+# Push an annotated tag equal to manifest.json's version (e.g. 0.1.0): this
+# tests, builds, attests the three files the community directory installs and
+# attaches them to a draft release. Publish the draft after checking it.
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - name: Tag matches manifest.json and versions.json
+        run: |
+          v=$(node -p 'require("./manifest.json").version')
+          test "$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != manifest $v"; exit 1; }
+          node -e 'const v=require("./versions.json"); if(!v[process.argv[1]]) process.exit(1)' "$v" || { echo "versions.json has no $v"; exit 1; }
+      - run: npm test
+      - run: npm run build
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --draft --verify-tag main.js manifest.json styles.css
