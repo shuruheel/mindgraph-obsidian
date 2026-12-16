@@ -189,3 +189,118 @@ describe("reconcile", () => {
     expect(memory.items.get("obsidian:v1:note1#0")!.label).toBe("renamed");
   });
 });
+
+describe("reconcile after the B2 review", () => {
+  // Each part is over half of the 8 KiB section size, so the two never merge.
+  const twoSections = `# One\n${"first ".repeat(900)}\n\n# Two\nalso long enough ${"second ".repeat(800)}`;
+
+  test("a failure mid-note keeps its ids; the retry sends under the same ones", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    const m = emptyManifest(DEST);
+    vault.set("Notes/a.md", twoSections, 1);
+    let calls = 0;
+    const original = memory.remember.bind(memory);
+    memory.remember = async (input) => {
+      if (++calls === 2) throw { status: 400, code: "bad" };
+      return original(input);
+    };
+    const first = await reconcile(m, vault, memory, opts());
+    expect(first.failed["Notes/a.md"]).toBe("bad");
+    expect(m.notes["Notes/a.md"].sha256).toBe("");
+    memory.remember = original;
+    await reconcile(m, vault, memory, opts());
+    const noteId = m.notes["Notes/a.md"].noteId;
+    expect([...memory.items.keys()].every((id) => id.includes(noteId))).toBe(true);
+    expect(memory.items.size).toBe(m.notes["Notes/a.md"].sections.length);
+  });
+
+  test("a crash before the manifest is saved re-sends under the journaled ids", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    vault.set("Notes/a.md", "Alpha", 1);
+    const journal = new Map<string, { noteId: string; ids: string[] }>();
+    const j = {
+      recall: (p: string) => journal.get(p),
+      add: (p: string, e: { noteId: string; ids: string[] }) => void journal.set(p, e),
+      entries: () => [...journal],
+    };
+    await reconcile(emptyManifest(DEST), vault, memory, { ...opts(), journal: j });
+    // The manifest was lost (crash before save); the journal survived.
+    await reconcile(emptyManifest(DEST), vault, memory, { ...opts(), journal: j });
+    expect(memory.items.size).toBe(1);
+  });
+
+  test("leftover journal ids for a note no longer shared are removed", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    memory.items.set(customId("v1", "lost", 0), {} as RememberInput);
+    const j = {
+      recall: () => undefined,
+      add: () => {},
+      entries: (): [string, { noteId: string; ids: string[] }][] => [["Notes/gone.md", { noteId: "lost", ids: [customId("v1", "lost", 0)] }]],
+    };
+    await reconcile(emptyManifest(DEST), vault, memory, { ...opts(), journal: j });
+    expect(memory.items.size).toBe(0);
+  });
+
+  test("an edit to one section sends only that section", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    const m = emptyManifest(DEST);
+    vault.set("Notes/a.md", twoSections, 1);
+    await reconcile(m, vault, memory, opts());
+    expect(m.notes["Notes/a.md"].sections.length).toBe(2);
+    memory.calls = [];
+    vault.set("Notes/a.md", twoSections.replace("also long enough", "now edited and long enough"), 2);
+    await reconcile(m, vault, memory, opts());
+    expect(memory.calls).toEqual([`remember ${m.notes["Notes/a.md"].sections[1]}`]);
+  });
+
+  test("send: false still removes", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    const m = emptyManifest(DEST);
+    vault.set("Notes/a.md", "Alpha", 1);
+    await reconcile(m, vault, memory, opts());
+    vault.set("Notes/a.md", "---\nmindgraph: private\n---\nAlpha", 2);
+    vault.set("Notes/b.md", "Beta", 3);
+    const report = await reconcile(m, vault, memory, { ...opts(), send: false });
+    expect(report.removed).toEqual(["Notes/a.md"]);
+    expect(memory.items.size).toBe(0);
+  });
+
+  test("a note that vanishes while being read is skipped, not fatal", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    vault.set("Notes/a.md", "Alpha", 1);
+    vault.read = async () => {
+      throw new Error("missing");
+    };
+    const report = await reconcile(emptyManifest(DEST), vault, memory, opts());
+    expect(report.sent).toEqual([]);
+  });
+
+  test("an item merged into another is dropped from the removals and counted", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    const m = emptyManifest(DEST);
+    m.pending.push({ customId: "x", destination: DEST });
+    memory.forget = async () => {
+      throw { status: 409, code: "merged" };
+    };
+    const report = await reconcile(m, vault, memory, opts());
+    expect(m.pending).toEqual([]);
+    expect(report.mergedAway).toBe(1);
+  });
+
+  test("the cap defers the oldest new notes", async () => {
+    const vault = new FakeVault();
+    const memory = new FakeMemory();
+    vault.set("Notes/old.md", "Old", 1);
+    vault.set("Notes/new.md", "New", 2);
+    const report = await reconcile(emptyManifest(DEST), vault, memory, { ...opts(), firstShareCap: 1 });
+    expect(report.sent).toEqual(["Notes/new.md"]);
+    expect(report.deferred).toBe(1);
+  });
+});

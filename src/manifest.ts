@@ -17,6 +17,9 @@ export interface NoteRecord {
   /** Node uids the server returned for those sections, so the panel can map a
    * result back to its note (the server keeps no caller props on memories). */
   uids?: string[];
+  /** SHA-256 of each section's label and text as sent; an unchanged section
+   * is not sent again. */
+  sectionShas?: string[];
   /** File modification time when last read, to skip unchanged files cheaply. */
   mtime: number;
   readAt: number;

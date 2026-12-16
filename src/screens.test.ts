@@ -83,7 +83,10 @@ function world() {
     shareFolder: async (p: string) => void plugin.calls.push(`share:${p}`),
     stopSharing: async (p: string) => void plugin.calls.push(`stop:${p}`),
     leaveDestination: async () => true,
+    gateOk: true,
+    serverMoved: () => false,
     engine: {
+      canQuery: () => plugin.gateOk,
       record: (path: string) => records.get(path),
       pathForNode: () => undefined,
       snapshot: () => state,
@@ -570,5 +573,50 @@ describe("S7 Stop sharing", () => {
     click(m.contentEl as HTMLElement, "Stop sharing");
     await flush();
     expect(textOf(m.contentEl as HTMLElement)).toContain("Can't reach MindGraph. It removes these notes when it's back.");
+  });
+});
+
+describe("after the B2 review", () => {
+  test("a team organization: the panel sends nothing, Ask included (D16)", async () => {
+    const w = world();
+    w.plugin.gateOk = false;
+    w.state({ blockers: ["team_organization"] });
+    w.note("Projects/a.md", "Alpha");
+    w.open("Projects/a.md");
+    const view = await panel(w);
+    expect(textOf(contentOf(view))).toContain("Sharing is available in organizations with one member.");
+    expect(askBox(view)).toBeNull();
+    expect(w.requests).toEqual([]);
+  });
+
+  test("before the organization check: nothing sent yet", async () => {
+    const w = world();
+    w.plugin.gateOk = false;
+    w.note("Projects/a.md", "Alpha");
+    w.open("Projects/a.md");
+    await panel(w);
+    expect(w.requests).toEqual([]);
+  });
+
+  test("a re-render keeps a half-typed question", async () => {
+    const w = world();
+    const view = await panel(w);
+    const input = askBox(view)!;
+    input.value = "When do we";
+    input.dispatchEvent(new Event("input"));
+    await view.render();
+    expect(askBox(view)!.value).toBe("When do we");
+  });
+
+  test("a server address changed in synced settings asks to connect again", () => {
+    const w = world();
+    w.plugin.settings.destination = "server";
+    w.plugin.settings.serverUrl = "https://elsewhere.example";
+    w.plugin.hasKey = true;
+    w.plugin.configured = false;
+    w.plugin.serverMoved = () => true;
+    const el = settings(w);
+    expect(textOf(el)).toContain("The server address changed. Connect again to use it.");
+    expect(buttons(el)).toContain("Connect");
   });
 });

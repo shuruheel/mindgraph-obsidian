@@ -26,6 +26,7 @@ class FakeMemory implements MemoryPort {
   async remember(input: RememberInput) {
     if (this.failWith) throw this.failWith;
     this.items.set(input.custom_id, input);
+    return `uid:${input.custom_id}`;
   }
   async forget(id: string) {
     if (this.failWith) throw this.failWith;
@@ -36,7 +37,7 @@ class FakeMemory implements MemoryPort {
 function setup(over: Partial<EngineDeps> = {}) {
   const vault = new FakeVault();
   const memory = new FakeMemory();
-  let stored: Manifest | null = null;
+  const storage = new Map<string, unknown>();
   const states: EngineState[] = [];
   const blockers: Blocker[] = [];
   const timers: { fn: () => void; ms: number }[] = [];
@@ -51,7 +52,10 @@ function setup(over: Partial<EngineDeps> = {}) {
   };
   const deps: EngineDeps = {
     vault,
-    store: { load: () => (stored ? structuredClone(stored) : null), save: (m) => (stored = structuredClone(m)) },
+    store: {
+      load: (key) => (storage.has(key) ? structuredClone(storage.get(key)) : null),
+      save: (key, value) => void storage.set(key, structuredClone(value)),
+    },
     destination: () => dest,
     rules: () => ({ folders, excluded: [".obsidian"], caseInsensitive: false }),
     vaultId: () => "v1",
@@ -74,7 +78,8 @@ function setup(over: Partial<EngineDeps> = {}) {
     states,
     blockers,
     timers,
-    stored: () => stored,
+    stored: () => (storage.get("manifest:https://api|org") ?? null) as Manifest | null,
+    storage,
     setMembers: (n: number | null) => (members = n),
     setFolders: (f: typeof folders) => (folders = f),
   };
@@ -161,8 +166,9 @@ describe("SyncEngine", () => {
     t.vault.set("Notes/b.md", "Beta", 2);
     const original = t.memory.remember.bind(t.memory);
     t.memory.remember = async (input) => {
-      await original(input);
+      const uid = await original(input);
       t.engine.pause();
+      return uid;
     };
     await t.engine.run();
     expect(t.memory.items.size).toBe(1);
@@ -184,5 +190,99 @@ describe("SyncEngine", () => {
     await t.engine.run();
     expect([...t.memory.items.keys()]).toEqual(before);
     expect(t.memory.items.get(before[0])!.label).toBe("renamed");
+  });
+});
+
+describe("SyncEngine after the B2 review", () => {
+  test("a team organization or Pause still removes notes", async () => {
+    for (const block of ["team", "pause"] as const) {
+      const t = setup();
+      t.vault.set("Notes/a.md", "Alpha", 1);
+      await t.engine.run();
+      expect(t.memory.items.size).toBe(1);
+      if (block === "team") {
+        t.setMembers(2);
+        await t.engine.checkAll();
+      } else t.engine.pause();
+      t.vault.set("Notes/a.md", "---\nmindgraph: private\n---\nAlpha", 2);
+      t.vault.set("Notes/b.md", "Beta", 3);
+      await t.engine.run();
+      expect(t.memory.items.size).toBe(0);
+    }
+  });
+
+  test("no network for the member count is offline, not 'unknown'", async () => {
+    const t = setup({
+      memberCount: async () => {
+        throw { status: 0 };
+      },
+    });
+    t.vault.set("Notes/a.md", "Alpha", 1);
+    await t.engine.run();
+    expect(t.engine.snapshot().status.kind).toBe("offline");
+    expect(t.engine.snapshot().blockers).toEqual([]);
+    expect(t.timers.at(-1)?.ms).toBe(60_000);
+  });
+
+  test("an unknown member count retries on its own", async () => {
+    const t = setup();
+    t.setMembers(null);
+    await t.engine.run();
+    expect(t.engine.snapshot().blockers).toContain("organization_unknown");
+    expect(t.timers.at(-1)?.ms).toBe(60_000);
+  });
+
+  test("the panel may query only after the check passed, on reading devices too", async () => {
+    const t = setup({ isSender: () => false });
+    expect(t.engine.canQuery("https://api|org")).toBe(false);
+    await t.engine.run();
+    expect(t.engine.canQuery("https://api|org")).toBe(true);
+    expect(t.memory.items.size).toBe(0);
+  });
+
+  test("past 2,000 new notes the rest follow in the next pass", async () => {
+    const t = setup();
+    for (let i = 0; i < 2001; i++) t.vault.set(`Notes/n${i}.md`, `Note ${i}`, i + 1);
+    await t.engine.run();
+    expect(t.memory.items.size).toBe(2000);
+    expect(t.engine.snapshot().status).toEqual({ kind: "reading", done: 2000, total: 2001 });
+    const next = t.timers.at(-1)!;
+    expect(next.ms).toBe(60_000);
+    next.fn();
+    await t.engine.run();
+    expect(t.memory.items.size).toBe(2001);
+  });
+
+  test("after dispose nothing more is scheduled or sent", async () => {
+    const t = setup();
+    t.engine.dispose();
+    t.vault.set("Notes/a.md", "Alpha", 1);
+    t.engine.schedule();
+    await t.engine.run();
+    expect(t.timers).toEqual([]);
+    expect(t.memory.items.size).toBe(0);
+  });
+
+  test("sign-out keeps this destination's records unless they were removed", async () => {
+    const t = setup();
+    t.vault.set("Notes/a.md", "Alpha", 1);
+    await t.engine.run();
+    t.engine.reset();
+    expect(t.stored()?.notes["Notes/a.md"]).toBeDefined();
+    t.engine.reset(true);
+    expect(t.stored()).toBeNull();
+  });
+
+  test("a pass from before a sign-out saves nothing after it", async () => {
+    const t = setup();
+    t.vault.set("Notes/a.md", "Alpha", 1);
+    const original = t.memory.remember.bind(t.memory);
+    t.memory.remember = async (input) => {
+      const uid = await original(input);
+      t.engine.reset(true);
+      return uid;
+    };
+    await t.engine.run();
+    expect(t.stored()).toBeNull();
   });
 });

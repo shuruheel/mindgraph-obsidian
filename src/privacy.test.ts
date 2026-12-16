@@ -88,3 +88,35 @@ describe("frontmatter", () => {
     expect(stripFrontmatter("---\nmindgraph: private\nBody")).toBe("---\nmindgraph: private\nBody");
   });
 });
+
+describe("after the B2 review", () => {
+  test("the private flag is found past 200 lines, with a comment, or in a list", () => {
+    const long = `---\n${Array.from({ length: 250 }, (_, i) => `k${i}: v`).join("\n")}\nmindgraph: private\n---\nBody`;
+    expect(eligibility(note("Reading/a.md", long), rules)).toEqual({ ok: false, reason: "private" });
+    expect(eligibility(note("Reading/b.md", "---\nmindgraph: private # keep out\n---\nBody"), rules).ok).toBe(false);
+    expect(eligibility(note("Reading/c.md", "---\nmindgraph: [skip]\n---\nBody"), rules).ok).toBe(false);
+    expect(eligibility(note("Reading/d.md", "---\nmindgraph:\n  - private\n---\nBody"), rules).ok).toBe(false);
+  });
+
+  test.each([
+    "hf_abcdefghijklmnopqrstuvwxyz0123456789",
+    "SG.abcdefghijklmnopqrstuv.abcdefghijklmnopqrstuvwx",
+    "whsec_abcdefghijklmnopqrstuvwxyz012345",
+    "xapp-1-A0123456789-abcdefghijklmnopqrstuvwxyz",
+    "https://hooks.slack.com/services/T0000/B0000/abcdefghijklmnopqrstuvwx",
+    "DefaultEndpointsProtocol=https;AccountKey=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH==",
+    "SK0123456789abcdef0123456789abcdef",
+    "AWS secret access key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "**Password:** hunter2hunter",
+    "| password | correcthorse |",
+  ])("catches %s", (text) => {
+    expect(looksLikeSecret(text)).toBe(true);
+  });
+
+  test.each(["Reset your password: go to settings", "The password field is required.", "Our AWS secret sauce is speed."])(
+    "leaves prose alone: %s",
+    (text) => {
+      expect(looksLikeSecret(text)).toBe(false);
+    },
+  );
+});

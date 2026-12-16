@@ -9,3 +9,7 @@
 .mindgraph-source { margin-left: var(--size-4-2); }
 .mindgraph-passage { color: var(--text-muted); font-size: var(--font-ui-small); white-space: pre-wrap; }
 .mindgraph-ask-header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--size-4-2); }
+
+.mindgraph-notice-action {
+  margin-left: 8px;
+}

@@ -46,6 +46,33 @@ export interface SyncOptions {
   onProgress?(done: number, total: number): void;
   /** Pause (D15): checked before each note; stops within one request. */
   shouldStop?(): boolean;
+  /**
+   * Send new and changed notes (step 3). False while sending is blocked (a
+   * team organization, an unknown member count, Pause): removals still run,
+   * because taking notes back matters most exactly then.
+   */
+  send?: boolean;
+  /**
+   * Note ids handed out but not yet in a saved manifest. A new note's id is
+   * written here before its first section is sent, so a crash before the next
+   * save re-sends under the same ids instead of leaving copies nothing tracks.
+   */
+  journal?: Journal;
+  /** Called after each note, so the caller can save progress (throttled). */
+  checkpoint?(): void;
+}
+
+export interface JournalEntry {
+  noteId: string;
+  /** The custom_ids that may have been sent for it. */
+  ids: string[];
+}
+
+export interface Journal {
+  recall(path: string): JournalEntry | undefined;
+  add(path: string, entry: JournalEntry): void;
+  /** Every entry, to clean up after the manifest is saved. */
+  entries(): [string, JournalEntry][];
 }
 
 export interface SyncReport {
@@ -57,6 +84,8 @@ export interface SyncReport {
   deferred: number;
   /** The pass stopped early because of a pause. */
   stopped: boolean;
+  /** Items MindGraph merged into another item: forgetting by id is refused. */
+  mergedAway: number;
 }
 
 export class FatalSyncError extends Error {
@@ -90,18 +119,29 @@ export async function reconcile(
   memory: MemoryPort,
   opts: SyncOptions,
 ): Promise<SyncReport> {
-  const report: SyncReport = { sent: [], removed: [], skipped: {}, failed: {}, deferred: 0, stopped: false };
+  const report: SyncReport = { sent: [], removed: [], skipped: {}, failed: {}, deferred: 0, stopped: false, mergedAway: 0 };
+  const merged = () => report.mergedAway++;
 
   // 1. Pending removals first (spec D7), only against this destination.
-  await flushPending(manifest, memory);
+  await flushPending(manifest, memory, merged);
 
   const byPath = new Map(vault.files().map((f) => [f.path, f]));
   const queueForget = (ids: string[]) => {
-    for (const id of ids) manifest.pending.push({ customId: id, destination: manifest.destination });
+    for (const id of ids) {
+      if (!manifest.pending.some((p) => p.customId === id && p.destination === manifest.destination)) {
+        manifest.pending.push({ customId: id, destination: manifest.destination });
+      }
+    }
+  };
+  const read = async (path: string): Promise<string | null> => {
+    try {
+      return await vault.read(path);
+    } catch {
+      return null; // deleted or moved since the listing; the next pass sees it
+    }
   };
 
   // 2. Notes sent before that are gone, moved out, or no longer eligible.
-  const seenNoteIds = new Set<string>();
   for (const [path, record] of Object.entries(manifest.notes)) {
     const file = byPath.get(path);
     let reason: Ineligible | "deleted" | null = null;
@@ -109,10 +149,13 @@ export async function reconcile(
     else {
       // Private and secret checks depend on the text, which cannot have
       // changed while the modification time is the same: skip the read.
-      const check =
-        file.mtime === record.mtime
-          ? placement(path, opts.rules)
-          : eligibility({ path, title: file.title, text: await vault.read(path) }, opts.rules);
+      let check: ReturnType<typeof placement> | ReturnType<typeof eligibility>;
+      if (file.mtime === record.mtime) check = placement(path, opts.rules);
+      else {
+        const text = await read(path);
+        if (text === null) continue;
+        check = eligibility({ path, title: file.title, text }, opts.rules);
+      }
       if (!check.ok) reason = check.reason;
       else if (check.folder.level !== record.level) reason = "not_shared"; // level changed: old form goes
     }
@@ -120,12 +163,18 @@ export async function reconcile(
       queueForget(record.sections);
       delete manifest.notes[path];
       report.removed.push(path);
-    } else {
-      seenNoteIds.add(record.noteId);
     }
   }
+  // Ids a crash left behind for notes that are no longer eligible go too.
+  for (const [path, entry] of opts.journal?.entries() ?? []) {
+    if (manifest.notes[path]?.noteId === entry.noteId) continue;
+    const file = byPath.get(path);
+    const placed = file ? placement(path, opts.rules) : null;
+    if (!placed?.ok) queueForget(entry.ids);
+  }
   // Removals queued above run now, so a private note leaves at once.
-  await flushPending(manifest, memory);
+  await flushPending(manifest, memory, merged);
+  if (opts.send === false) return report;
 
   // 3. Eligible notes, newest first: send new or changed ones.
   // Never read a note outside the shared folders (invariant 1 keeps it on
@@ -138,7 +187,7 @@ export async function reconcile(
       return placed.ok && placed.folder.level === "search";
     })
     .sort((a, b) => b.mtime - a.mtime);
-  let firstShareBudget = opts.firstShareCap ?? Number.POSITIVE_INFINITY;
+  let budget = opts.firstShareCap ?? Number.POSITIVE_INFINITY;
   let done = 0;
   opts.onProgress?.(0, candidates.length);
   for (const file of candidates) {
@@ -148,7 +197,8 @@ export async function reconcile(
     }
     opts.onProgress?.(done++, candidates.length);
     const existing = manifest.notes[file.path];
-    const text = await vault.read(file.path);
+    const text = await read(file.path);
+    if (text === null) continue;
     const check = eligibility({ path: file.path, title: file.title, text }, opts.rules);
     if (!check.ok) {
       if (check.reason !== "not_shared" && check.reason !== "not_markdown") {
@@ -164,14 +214,14 @@ export async function reconcile(
       continue;
     }
     if (!existing) {
-      if (firstShareBudget <= 0) {
+      if (budget <= 0) {
         report.deferred++;
         continue;
       }
-      firstShareBudget--;
+      budget--;
     }
     const record: NoteRecord = existing ?? {
-      noteId: opts.newId(),
+      noteId: opts.journal?.recall(file.path)?.noteId ?? opts.newId(),
       path: file.path,
       level: "search",
       sha256: "",
@@ -181,26 +231,42 @@ export async function reconcile(
     };
     const sections = splitIntoSections(body);
     const ids = sections.map((_, i) => customId(opts.vaultId, record.noteId, i));
+    const tried = [...new Set([...record.sections, ...ids])];
+    if (!existing) opts.journal?.add(file.path, { noteId: record.noteId, ids: tried });
+    // Section hashes cover the label too: a rename changes every label (D5).
+    const labels = sections.map((section, i) =>
+      i === 0 || !section.heading ? file.title : `${file.title} · ${section.heading}`,
+    );
+    const shas = await Promise.all(sections.map((section, i) => opts.sha256(`${labels[i]}\n${section.text}`)));
     const uids: string[] = [];
+    // A failure keeps every id that may have been sent, so a retry reuses
+    // them and a removal reaches them all. Written only if the record is
+    // still this note's: a rename during the send moved it.
+    const keepTried = () => {
+      if (existing && manifest.notes[file.path] !== existing) return;
+      manifest.notes[file.path] = { ...record, path: file.path, sha256: "", sections: tried, sectionShas: [], uids: [], mtime: 0 };
+    };
     try {
       for (let i = 0; i < sections.length; i++) {
-        const heading = sections[i].heading;
+        const same = record.sections[i] === ids[i] && record.sectionShas?.[i] === shas[i] && record.uids?.[i];
+        if (same) {
+          uids.push(record.uids![i]);
+          continue;
+        }
         // No props: the server keeps only its own fields on a memory, so the
         // link back to the note is the custom_id and the returned uid.
-        const uid = await memory.remember({
-          text: sections[i].text,
-          custom_id: ids[i],
-          label: i === 0 || !heading ? file.title : `${file.title} · ${heading}`,
-          space_uid: opts.spaceUid,
-        });
-        if (typeof uid === "string") uids.push(uid);
+        const uid = await memory.remember({ text: sections[i].text, custom_id: ids[i], label: labels[i], space_uid: opts.spaceUid });
+        uids.push(typeof uid === "string" ? uid : "");
       }
     } catch (error) {
+      keepTried();
       const c = classify(error);
       if (c instanceof FatalSyncError) throw c;
       report.failed[file.path] = c;
+      opts.checkpoint?.();
       continue;
     }
+    if (existing && manifest.notes[file.path] !== existing) continue; // renamed meanwhile: re-sent next pass
     // Sections that no longer exist are removed.
     queueForget(record.sections.filter((id) => !ids.includes(id)));
     manifest.notes[file.path] = {
@@ -208,22 +274,25 @@ export async function reconcile(
       path: file.path,
       sha256: sha,
       sections: ids,
+      sectionShas: shas,
       uids,
       mtime: file.mtime,
       readAt: opts.now(),
     };
     report.sent.push(file.path);
+    opts.checkpoint?.();
   }
-  await flushPending(manifest, memory);
+  await flushPending(manifest, memory, merged);
   return report;
 }
 
 /**
  * Run this destination's pending removals; keep the others untouched (a 404
  * from one server never clears a removal owed to another, spec D7). A fatal
- * error stops and leaves every unfinished removal pending.
+ * error stops and leaves every unfinished removal pending. An item merged
+ * into another is refused for good: it is dropped and counted.
  */
-async function flushPending(manifest: Manifest, memory: MemoryPort): Promise<void> {
+async function flushPending(manifest: Manifest, memory: MemoryPort, onMerged: () => void): Promise<void> {
   const remaining = [];
   const pending = manifest.pending;
   for (let i = 0; i < pending.length; i++) {
@@ -235,6 +304,10 @@ async function flushPending(manifest: Manifest, memory: MemoryPort): Promise<voi
     try {
       await memory.forget(item.customId);
     } catch (error) {
+      if ((error as { code?: string })?.code === "merged") {
+        onMerged();
+        continue;
+      }
       const c = classify(error);
       remaining.push(item);
       if (c instanceof FatalSyncError) {

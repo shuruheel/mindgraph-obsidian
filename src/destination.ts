@@ -17,11 +17,16 @@ export interface Destination {
   related(query: string, opts: { nodeLimit: number; chunkLimit: number }): Promise<RetrieveContextResponse>;
 }
 
-/** An error the sync engine classifies by `status` (sync.ts `classify`). */
-function withStatus(error: unknown): unknown {
+/**
+ * An error the sync engine classifies by `status` (sync.ts `classify`). A
+ * rejection that is not an HTTP answer (no network, DNS, TLS, timeout) is
+ * offline, not a fault of one note.
+ */
+export function withStatus(error: unknown): unknown {
   if (error instanceof SignedOutError) return { status: 401, code: "signed_out" };
   if (error instanceof UnreachableError) return { status: 0, code: "unreachable" };
   if (error instanceof MindGraphError) return { status: error.status, code: error.code ?? `http_${error.status}` };
+  if (error instanceof Error) return { status: 0, code: "unreachable" };
   return error;
 }
 

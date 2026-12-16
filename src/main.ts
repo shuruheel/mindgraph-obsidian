@@ -9,7 +9,7 @@ import {
   type SessionStore,
   type TokenSet,
 } from "./cloud-auth";
-import { cloudDestination, serverDestination, type Destination } from "./destination";
+import { cloudDestination, serverDestination, withStatus, type Destination } from "./destination";
 import { SyncEngine, statusText, type Blocker, type EngineState } from "./engine";
 import type { Manifest } from "./manifest";
 import { inFolder, type EligibilityRules, type SharedFolder } from "./privacy";
@@ -31,7 +31,10 @@ const DEFAULTS: Settings = { vaultId: null, destination: null, serverUrl: "", fo
 
 /** Device-local storage keys (never synced, never in the vault). */
 const LOCAL = {
-  manifest: "mindgraph-manifest",
+  /** Before per-destination storage; adopted once, then cleared. */
+  legacyManifest: "mindgraph-manifest",
+  /** The server address the stored API key was given for (D3). */
+  serverUrl: "mindgraph-server-url",
   deviceId: "mindgraph-device-id",
   /** The vault id this device sends for (D11). */
   sender: "mindgraph-sender",
@@ -71,8 +74,16 @@ export default class MindGraphPlugin extends Plugin {
         },
       },
       store: {
-        load: () => this.app.loadLocalStorage(LOCAL.manifest) as unknown,
-        save: (m: Manifest) => this.app.saveLocalStorage(LOCAL.manifest, m),
+        load: (key) => {
+          const value = this.app.loadLocalStorage(`mindgraph-${key}`) as unknown;
+          if (value != null || !key.startsWith("manifest:")) return value;
+          const legacy = this.app.loadLocalStorage(LOCAL.legacyManifest) as Manifest | null;
+          if (legacy?.destination !== key.slice("manifest:".length)) return value;
+          this.app.saveLocalStorage(`mindgraph-${key}`, legacy);
+          this.app.saveLocalStorage(LOCAL.legacyManifest, null);
+          return legacy;
+        },
+        save: (key, value) => this.app.saveLocalStorage(`mindgraph-${key}`, value),
       },
       destination: () => this.destination(),
       rules: () => this.rules(),
@@ -115,6 +126,7 @@ export default class MindGraphPlugin extends Plugin {
 
   onunload(): void {
     this.signInCancelled = true;
+    this.engine?.dispose();
   }
 
   // ---- state ---------------------------------------------------------------
@@ -155,7 +167,7 @@ export default class MindGraphPlugin extends Plugin {
     if (this.settings.destination === "cloud") return cloudDestination(this.session, this.fetchFn);
     if (this.settings.destination === "server") {
       const key = this.app.secretStorage.getSecret(SECRET.serverKey);
-      if (!this.settings.serverUrl || !key) return null;
+      if (!this.settings.serverUrl || !key || this.serverMoved()) return null;
       return serverDestination(this.settings.serverUrl, key, this.fetchFn);
     }
     return null;
@@ -219,8 +231,19 @@ export default class MindGraphPlugin extends Plugin {
     };
   }
 
-  setServerKey(key: string): void {
+  /**
+   * The key is given for one address, kept with it on this device. data.json
+   * syncs, so a changed address there must not receive the key or notes
+   * without the reader connecting again.
+   */
+  setServerKey(key: string, url = ""): void {
     this.app.secretStorage.setSecret(SECRET.serverKey, key.trim());
+    this.app.saveLocalStorage(LOCAL.serverUrl, key.trim() ? url : null);
+  }
+
+  /** The address in settings is not the one this device connected to. */
+  serverMoved(): boolean {
+    return this.hasServerKey() && this.app.loadLocalStorage(LOCAL.serverUrl) !== this.settings.serverUrl;
   }
 
   hasServerKey(): boolean {
@@ -236,11 +259,17 @@ export default class MindGraphPlugin extends Plugin {
     if (this.settings.destination === "server") return 1;
     const info = this.session.info();
     if (!info) return null;
-    const token = await this.session.accessToken();
-    const res = await this.fetchFn(`${info.baseUrl}/v1/connect/organization`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    });
+    let res: Response;
+    try {
+      const token = await this.session.accessToken();
+      res = await this.fetchFn(`${info.baseUrl}/v1/connect/organization`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      });
+    } catch (error) {
+      throw withStatus(error); // offline or signed out, not "unknown"
+    }
+    if (res.status === 401) throw { status: 401 };
     if (!res.ok) return null;
     const body = (await res.json()) as { member_count?: unknown };
     return typeof body.member_count === "number" ? body.member_count : null;
@@ -295,11 +324,12 @@ export default class MindGraphPlugin extends Plugin {
       }
       this.settings.folders = folders;
     }
+    // Removed: nothing is left to track. Kept there: the records stay on this
+    // device, so signing in again sends nothing twice (D7).
+    this.engine.reset(remove);
     if (this.settings.destination === "cloud") this.sessionStore().clear();
     if (this.settings.destination === "server") this.setServerKey("");
-    this.app.saveLocalStorage(LOCAL.manifest, null);
     this.settings.destination = null;
-    this.engine.reset();
     await this.saveSettings();
     return true;
   }
@@ -389,7 +419,7 @@ export default class MindGraphPlugin extends Plugin {
       frag.createSpan({ text });
       if (action) {
         const button = frag.createEl("button", { text: action.label });
-        button.style.marginLeft = "8px";
+        button.addClass("mindgraph-notice-action");
         button.addEventListener("click", action.run);
       }
       new Notice(frag, 0);

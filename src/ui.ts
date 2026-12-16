@@ -51,6 +51,7 @@ export class MindGraphView extends ItemView {
   private cache = new Map<string, { rows: Row[]; at: number }>();
   private askInput: HTMLInputElement | null = null;
   private question: string | null = null;
+  private draft = "";
   private unsubscribe: (() => void) | null = null;
   private generation = 0;
   private scheduleRender = debounce(() => void this.render(), 500, true);
@@ -92,14 +93,20 @@ export class MindGraphView extends ItemView {
   }
 
   private askBox(foot: HTMLElement, placeholder: string): void {
+    const hadFocus = !!this.askInput && this.askInput.ownerDocument.activeElement === this.askInput;
     const input = foot.createEl("input", { type: "text", placeholder, cls: "mindgraph-ask" });
+    // A re-render (an edit, the engine's progress) keeps what was being typed.
+    input.value = this.draft;
+    input.addEventListener("input", () => (this.draft = input.value));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && input.value.trim()) {
         this.question = input.value.trim();
+        this.draft = "";
         void this.render();
       }
     });
     this.askInput = input;
+    if (hadFocus) input.focus();
   }
 
   async render(): Promise<void> {
@@ -120,6 +127,17 @@ export class MindGraphView extends ItemView {
     const raw = file ? await this.app.vault.cachedRead(file) : "";
     if (gen !== this.generation) return;
     const check = file ? eligibility({ path: file.path, title: file.basename, text: raw }, plugin.rules()) : null;
+    // D16: nothing is sent, query included, until the one-person check passes.
+    const blockers = plugin.engine.snapshot().blockers;
+    if (!plugin.engine.canQuery(dest.key)) {
+      if (blockers.includes("team_organization")) {
+        body.createEl("p", { text: "Sharing is available in organizations with one member." });
+      } else if (blockers.includes("organization_unknown")) {
+        body.createEl("p", { text: "Couldn't check who else is in your organization." });
+        body.createEl("button", { text: "Try again" }).addEventListener("click", () => void plugin.engine.checkAll());
+      }
+      return;
+    }
     const canAsk = !check || check.ok;
     if (this.question && canAsk) {
       await this.renderAsk(body, foot, gen);
@@ -389,10 +407,11 @@ export class MindGraphSettingTab extends PluginSettingTab {
     const plugin = this.plugin;
     let url = plugin.settings.serverUrl;
     let key = "";
-    if (plugin.hasServerKey() && plugin.settings.serverUrl) {
+    if (plugin.hasServerKey() && plugin.settings.serverUrl && !plugin.serverMoved()) {
       new Setting(el).setDesc(plugin.settings.serverUrl).addButton((b) => b.setButtonText("Sign out").onClick(() => new SignOutModal(this.app, plugin).open()));
       return;
     }
+    if (plugin.serverMoved()) el.createEl("p", { text: "The server address changed. Connect again to use it." });
     new Setting(el).setName("Server URL").addText((t) => t.setPlaceholder("https://").setValue(url).onChange((v) => (url = v)));
     new Setting(el).setName("API key").addText((t) => {
       t.inputEl.type = "password";
@@ -410,7 +429,7 @@ export class MindGraphSettingTab extends PluginSettingTab {
             return;
           }
           plugin.settings.serverUrl = valid;
-          plugin.setServerKey(key);
+          plugin.setServerKey(key, valid);
           plugin.ensureVaultIdentity();
           await plugin.saveSettings();
           await plugin.engine.checkAll();
@@ -600,6 +619,12 @@ export class StatusModal extends Modal {
         }));
       }
       if (failed.length > 0) el.createEl("p", { cls: "mindgraph-muted", text: failed.map((p) => p.split("/").pop()!.replace(/\.md$/i, "")).slice(0, 5).join(" · ") });
+    }
+    if ((state.mergedAway ?? 0) > 0) {
+      el.createEl("p", {
+        cls: "mindgraph-muted",
+        text: `MindGraph merged ${state.mergedAway} removed ${state.mergedAway === 1 ? "item" : "items"} into others. Remove ${state.mergedAway === 1 ? "it" : "them"} in MindGraph.`,
+      });
     }
     if (state.skippedSecrets > 0) {
       el.createEl("p", { cls: "mindgraph-muted", text: `MindGraph skipped ${state.skippedSecrets} notes that look like they hold a password or key.` });

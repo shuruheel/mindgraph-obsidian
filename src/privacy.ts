@@ -27,6 +27,17 @@ const SECRET_PATTERNS: RegExp[] = [
   /npm_[A-Za-z0-9]{36}/,
   /glpat-[A-Za-z0-9_-]{20,}/,
   /FlyV1 /,
+  // Added after the B2 review (2026-12-16): shapes the copied lists missed.
+  /\bhf_[A-Za-z0-9]{30,}/,
+  /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/,
+  /\bwhsec_[A-Za-z0-9]{24,}/,
+  /\bxapp-\d-[A-Za-z0-9-]{20,}/,
+  /hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/,
+  /AccountKey=[A-Za-z0-9+/=]{40,}/,
+  /\bSK[0-9a-f]{32}\b/,
+  /\baws.{0,30}secret.{0,40}?[A-Za-z0-9/+]{40}\b/i,
+  // A password in prose, bold, or a table cell: "**Password:** x", "| password | x |".
+  /\b(?:password|passwd|passphrase)\b[\s*_`]*[:=|][\s*_`|]*[^\s*_`|]{6,}/i,
 ];
 
 /** Whether `text` looks like it holds a password, key or token. */
@@ -34,20 +45,38 @@ export function looksLikeSecret(text: string): boolean {
   return SECRET_PATTERNS.some((pattern) => pattern.test(text));
 }
 
+/** A YAML scalar without quotes or a trailing ` # comment`. */
+function scalar(raw: string): string {
+  const trimmed = raw.trim();
+  const quoted = /^(["'])(.*)\1$/.exec(trimmed);
+  if (quoted) return quoted[2];
+  return trimmed.replace(/\s+#.*$/, "").trim();
+}
+
 /** Top-level frontmatter keys (and one nested level), lower-cased. A block
- * without its closing `---` counts as none. Same rules as mindgraph-mcp. */
+ * without its closing `---` counts as none, however long it is (the body is
+ * then the whole text, see stripFrontmatter). List values, `[a, b]` or
+ * `- a` lines, are joined with commas. Same rules as mindgraph-mcp, plus
+ * comments and lists. */
 export function parseFrontmatter(text: string): Record<string, string> {
   const lines = text.split(/\r?\n/);
   if (lines[0]?.trim() !== "---") return {};
   const out: Record<string, string> = {};
   let parent: string | undefined;
-  for (let i = 1; i < lines.length && i < 200; i++) {
+  for (let i = 1; i < lines.length; i++) {
     const line = lines[i];
     if (line.trim() === "---" || line.trim() === "...") return out;
+    const item = /^\s*-\s+(.*)$/.exec(line);
+    if (item && parent) {
+      out[parent] = out[parent] ? `${out[parent]},${scalar(item[1])}` : scalar(item[1]);
+      continue;
+    }
     const match = /^(\s*)([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
     if (!match) continue;
     const [, indent, key, raw] = match;
-    const value = raw.trim().replace(/^(["'])(.*)\1$/, "$2");
+    let value = scalar(raw);
+    const list = /^\[(.*)\]$/.exec(value);
+    if (list) value = list[1].split(",").map(scalar).join(",");
     if (indent.length === 0) {
       parent = value === "" ? key.toLowerCase() : undefined;
       out[key.toLowerCase()] = value;
@@ -62,7 +91,7 @@ export function parseFrontmatter(text: string): Record<string, string> {
 export function stripFrontmatter(text: string): string {
   const lines = text.split(/\r?\n/);
   if (lines[0]?.trim() !== "---") return text;
-  for (let i = 1; i < lines.length && i < 200; i++) {
+  for (let i = 1; i < lines.length; i++) {
     if (lines[i].trim() === "---" || lines[i].trim() === "...") {
       return lines.slice(i + 1).join("\n").replace(/^\s*\n/, "");
     }
@@ -154,8 +183,8 @@ export function eligibility(
   if (!placed.ok) return placed;
   const folder = placed.folder;
   const front = parseFrontmatter(note.text);
-  const flag = (front["mindgraph"] ?? "").toLowerCase();
-  if (flag === "private" || flag === "skip") return { ok: false, reason: "private" };
+  const flags = (front["mindgraph"] ?? "").toLowerCase().split(",").map((f) => f.trim());
+  if (flags.includes("private") || flags.includes("skip")) return { ok: false, reason: "private" };
   if (looksLikeSecret(note.path) || looksLikeSecret(note.title) || looksLikeSecret(note.text)) {
     return { ok: false, reason: "secret" };
   }
