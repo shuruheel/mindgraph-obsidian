@@ -20,6 +20,7 @@ import type { RetrieveContextResponse } from "mindgraph";
 import type MindGraphPlugin from "./main";
 import { FIRST_SHARE_CAP, statusText } from "./engine";
 import { validServerUrl } from "./destination";
+import { isRelatedItem, text } from "./related";
 import { eligibility, stripFrontmatter } from "./privacy";
 
 export const VIEW_TYPE = "mindgraph-panel";
@@ -34,14 +35,6 @@ const ago = (ms: number): string => {
 
 const parentFolder = (path: string): string => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
-type GraphNode = RetrieveContextResponse["graph"]["nodes"][number];
-
-function text(node: GraphNode, key: string): string {
-  const direct = node[key];
-  if (typeof direct === "string") return direct;
-  const props = node.props as Record<string, unknown> | undefined;
-  return typeof props?.[key] === "string" ? (props[key] as string) : "";
-}
 
 // ---- S4 related and S5 ask --------------------------------------------------
 
@@ -221,11 +214,12 @@ export class MindGraphView extends ItemView {
     }
   }
 
-  /** Result rows: memories map back to their note; items only from this note are dropped. */
+  /** Result rows: memories map back to their note; items from this note, Spaces and items with no text are dropped. */
   private rowsFrom(res: RetrieveContextResponse, currentPath: string | null): Row[] {
     const rows: Row[] = [];
     const seen = new Set<string>();
     for (const node of res.graph?.nodes ?? []) {
+      if (!isRelatedItem(node)) continue;
       const uid = text(node, "uid");
       const label = text(node, "label");
       const content = text(node, "content") || text(node, "summary");
