@@ -112,20 +112,25 @@ export class MindGraphView extends ItemView {
       body.createEl("button", { text: "Set up MindGraph", cls: "mod-cta" }).addEventListener("click", () => plugin.openSettings());
       return;
     }
-    if (this.question) {
+    const active = this.app.workspace.getActiveFile();
+    const file = active && active.extension === "md" ? active : null;
+    // D8: the panel calls MindGraph only for a note that is itself eligible.
+    // Test 4: asking from an ineligible note sends nothing either, so the Ask
+    // box is offered only with no note open or an eligible one.
+    const raw = file ? await this.app.vault.cachedRead(file) : "";
+    if (gen !== this.generation) return;
+    const check = file ? eligibility({ path: file.path, title: file.basename, text: raw }, plugin.rules()) : null;
+    const canAsk = !check || check.ok;
+    if (this.question && canAsk) {
       await this.renderAsk(body, foot, gen);
       return;
     }
-    this.askBox(foot, "Ask about your notes…");
-    const file = this.app.workspace.getActiveFile();
-    if (!file || file.extension !== "md") {
+    this.question = null;
+    if (canAsk) this.askBox(foot, "Ask about your notes…");
+    if (!file || !check) {
       body.createEl("p", { text: "Nothing related yet." });
       return;
     }
-    const raw = await this.app.vault.cachedRead(file);
-    // D8: the panel calls MindGraph only for a note that is itself eligible.
-    const check = eligibility({ path: file.path, title: file.basename, text: raw }, plugin.rules());
-    if (gen !== this.generation) return;
     if (!check.ok) {
       if (check.reason === "secret") {
         body.createEl("p", { text: "This note looks like it holds a password or key, so MindGraph skips it." });
@@ -200,9 +205,15 @@ export class MindGraphView extends ItemView {
     }, 10_000);
     try {
       // D9: only the typed question is sent; passages, no written answer in v1.
-      const res = await this.plugin.destination()!.related(question, { nodeLimit: 10, chunkLimit: 8 });
+      const dest = this.plugin.destination()!;
+      const key = `${dest.key}|ask|${question}`;
+      let rows = this.cache.get(key)?.rows;
+      if (!rows) {
+        const res = await dest.related(question, { nodeLimit: 10, chunkLimit: 8 });
+        rows = this.rowsFrom(res, null);
+        this.cache.set(key, { rows, at: Date.now() });
+      }
       if (gen !== this.generation) return;
-      const rows = this.rowsFrom(res, null);
       if (rows.length === 0) body.createEl("p", { text: "No shared notes match." });
       else this.list(body, rows);
     } catch {
