@@ -141,6 +141,8 @@ export interface EligibilityRules {
   /** Never shared, whatever the folders say: the config folder, the articles folder. */
   excluded: string[];
   caseInsensitive: boolean;
+  /** True for a note reached through a symbolic link (D12); absent where there are none (mobile). */
+  throughLink?: (path: string) => boolean;
 }
 
 /** The deepest shared folder holding `path`, or undefined. */
@@ -168,6 +170,8 @@ export function placement(
   }
   const folder = sharedFolderFor(path, rules);
   if (!folder) return { ok: false, reason: "not_shared" };
+  // Checked last: it touches the disk, and only notes in shared folders need it.
+  if (rules.throughLink?.(path)) return { ok: false, reason: "excluded_folder" };
   return { ok: true, folder };
 }
 

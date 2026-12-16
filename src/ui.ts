@@ -520,7 +520,7 @@ export class StopSharingModal extends Modal {
   }
 }
 
-class RemoveVaultModal extends Modal {
+export class RemoveVaultModal extends Modal {
   constructor(app: App, private plugin: MindGraphPlugin) {
     super(app);
   }
@@ -537,9 +537,7 @@ class RemoveVaultModal extends Modal {
           .setButtonText("Remove vault")
           .setWarning()
           .onClick(async () => {
-            this.plugin.settings.folders = [];
-            await this.plugin.saveSettings();
-            await this.plugin.engine.checkAll();
+            await this.plugin.stopSharingAll();
             const left = this.plugin.engine.sentPaths().length + this.plugin.engine.pendingCount();
             if (left === 0) this.close();
             else status.setText(`MindGraph still has ${left} of these notes.`);
@@ -551,7 +549,7 @@ class RemoveVaultModal extends Modal {
   }
 }
 
-class SignOutModal extends Modal {
+export class SignOutModal extends Modal {
   constructor(app: App, private plugin: MindGraphPlugin) {
     super(app);
   }
@@ -591,7 +589,7 @@ export class StatusModal extends Modal {
   onOpen(): void {
     const plugin = this.plugin;
     const state = plugin.engine.snapshot();
-    this.setTitle(statusText(state.status));
+    this.setTitle(statusText(plugin.status()));
     const el = this.contentEl;
     if (state.status.kind === "offline") el.createEl("p", { text: `Offline since ${new Date(state.status.since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` });
 
@@ -602,6 +600,9 @@ export class StatusModal extends Modal {
       if (b === "team_organization") needs.push(["Sharing is available in organizations with one member.", null, () => {}]);
       if (b === "organization_unknown") needs.push(["Couldn't check who else is in your organization.", "Try again", () => void plugin.engine.checkAll()]);
       if (b === "other_sender") needs.push(["This vault is shared from another device. This device only reads.", null, () => {}]);
+    }
+    for (const folder of plugin.unconfirmedFolders()) {
+      needs.push([`${folder.path} was shared from another device.`, "Share here too", () => void plugin.confirmFolder(folder.path)]);
     }
     const failed = Object.keys(state.failed);
     if (failed.length > 0) {

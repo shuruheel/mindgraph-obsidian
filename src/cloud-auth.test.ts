@@ -74,6 +74,30 @@ describe("cloud sign-in", () => {
     expect(set.orgId).toBe("org1");
   });
 
+  test("an answer naming a host outside mindgraph.cloud is refused before any token is sent", async () => {
+    const p = await beginSignIn({ deviceId: "d1", deviceLabel: "x" });
+    const calls: string[] = [];
+    const fetchFn = async (url: string) => {
+      calls.push(url);
+      return json(200, { access_token: jwt({ sub: "u1" }), refresh_token: "r1" });
+    };
+    for (const bad of ["https://mindgraph.cloud.evil.example", "https://evilmindgraph.cloud", "http://api.mindgraph.cloud"]) {
+      await expect(exchangeCode(p, { code: "c", apiBaseUrl: bad }, fetchFn)).rejects.toMatchObject({ kind: "exchange" });
+      await expect(exchangeCode(p, { code: "c", tokenEndpoint: `${bad}/oauth/token` }, fetchFn)).rejects.toMatchObject({
+        kind: "exchange",
+      });
+    }
+    expect(calls).toEqual([]);
+    // A token answer cannot move the session either.
+    await expect(
+      exchangeCode(p, { code: "c" }, async () =>
+        json(200, { access_token: jwt({ sub: "u1" }), api_base_url: "https://elsewhere.example" }),
+      ),
+    ).rejects.toMatchObject({ kind: "exchange" });
+    const ok = await exchangeCode(p, { code: "c", apiBaseUrl: "https://api.mindgraph.cloud" }, fetchFn);
+    expect(ok.baseUrl).toBe("https://api.mindgraph.cloud");
+  });
+
   test("polling stops on denied, expired and a state mismatch", async () => {
     const p = await beginSignIn({ deviceId: "d1", deviceLabel: "x" });
     for (const [body, kind] of [

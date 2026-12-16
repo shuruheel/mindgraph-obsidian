@@ -133,6 +133,11 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/**
+ * A URL the sign-in or a token answer names: https on mindgraph.cloud or one
+ * of its subdomains, or http on loopback for a local dashboard. Anything else
+ * is refused, so an answer cannot send the tokens to another host.
+ */
 function httpsOrLoopback(raw: string, label: string): string {
   let url: URL;
   try {
@@ -140,10 +145,11 @@ function httpsOrLoopback(raw: string, label: string): string {
   } catch {
     throw new SignInError(`Invalid ${label} URL.`, "exchange");
   }
-  const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw new SignInError(`Invalid ${label} URL.`, "exchange");
-  }
+  const host = url.hostname.toLowerCase();
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+  const cloud = url.protocol === "https:" && (host === "mindgraph.cloud" || host.endsWith(".mindgraph.cloud"));
+  if (!cloud && !loopback) throw new SignInError(`Invalid ${label} URL.`, "exchange");
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new SignInError(`Invalid ${label} URL.`, "exchange");
   return raw.replace(/\/+$/, "");
 }
 

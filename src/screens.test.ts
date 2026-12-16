@@ -7,8 +7,16 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { MindGraphSettingTab, MindGraphView, ShareFolderModal, StatusModal, StopSharingModal } from "./ui";
-import { statusText, type Blocker, type EngineState, type Status } from "./engine";
+import {
+  MindGraphSettingTab,
+  MindGraphView,
+  RemoveVaultModal,
+  ShareFolderModal,
+  SignOutModal,
+  StatusModal,
+  StopSharingModal,
+} from "./ui";
+import { statusText, withUnconfirmed, type Blocker, type EngineState, type Status } from "./engine";
 
 // ---- fixture world -------------------------------------------------------------
 
@@ -29,6 +37,7 @@ function world() {
   let state: EngineState = { status: { kind: "up_to_date" }, blockers: [], failed: {}, skippedSecrets: 0, readCount: 0 };
   let paused = false;
   let left = 0;
+  let sent: string[] = [];
 
   const fileOf = (path: string) => {
     const n = notes.get(path)!;
@@ -82,16 +91,28 @@ function world() {
     saveSettings: async () => {},
     shareFolder: async (p: string) => void plugin.calls.push(`share:${p}`),
     stopSharing: async (p: string) => void plugin.calls.push(`stop:${p}`),
-    leaveDestination: async () => true,
+    stopSharingAll: async () => {
+      plugin.calls.push("stopAll");
+      sent = [];
+    },
+    leaveDestination: async (remove: boolean) => {
+      plugin.calls.push(`leave:${remove}`);
+      return plugin.leaves;
+    },
+    leaves: true,
     gateOk: true,
     serverMoved: () => false,
+    unconfirmed: [] as { path: string; level: string }[],
+    unconfirmedFolders: () => plugin.unconfirmed,
+    confirmFolder: async (p: string) => void plugin.calls.push(`confirm:${p}`),
+    status: () => withUnconfirmed(state.status, plugin.unconfirmed.length),
     engine: {
       canQuery: () => plugin.gateOk,
       record: (path: string) => records.get(path),
       pathForNode: () => undefined,
       snapshot: () => state,
       isPaused: () => paused,
-      sentPaths: () => [],
+      sentPaths: () => sent,
       pendingCount: () => left,
       checkAll: async () => void plugin.calls.push("checkAll"),
       pause: () => plugin.calls.push("pause"),
@@ -126,6 +147,9 @@ function world() {
     },
     left(n: number) {
       left = n;
+    },
+    sent(paths: string[]) {
+      sent = paths;
     },
   };
 }
@@ -514,6 +538,17 @@ describe("S6 Status", () => {
     expect(buttons(el)).toEqual(expect.arrayContaining(["Sign in", "Add credits", "Try again"]));
   });
 
+  test("a folder shared from another device waits here until confirmed", () => {
+    const w = world();
+    w.plugin.unconfirmed = [{ path: "Journal", level: "search" }];
+    const m = open(w);
+    expect(textOf(m.titleEl as HTMLElement)).toBe("MindGraph · needs you");
+    const el = m.contentEl as HTMLElement;
+    expect(textOf(el)).toContain("Journal was shared from another device.");
+    click(el, "Share here too");
+    expect(w.plugin.calls).toContain("confirm:Journal");
+  });
+
   test("offline shows since when", () => {
     const w = world();
     w.state({ status: { kind: "offline", since: new Date(2026, 11, 16, 10, 42).getTime() } });
@@ -573,6 +608,53 @@ describe("S7 Stop sharing", () => {
     click(m.contentEl as HTMLElement, "Stop sharing");
     await flush();
     expect(textOf(m.contentEl as HTMLElement)).toContain("Can't reach MindGraph. It removes these notes when it's back.");
+  });
+});
+
+describe("S7 Remove vault and sign-out", () => {
+  test("Remove vault asks first, stops sharing every folder and closes once nothing is left", async () => {
+    const w = world();
+    w.sent(["Projects/a.md", "Projects/b.md"]);
+    const m = new RemoveVaultModal(w.app as never, w.plugin as never);
+    m.open();
+    expect(textOf(m.titleEl as HTMLElement)).toBe("Remove this vault from MindGraph?");
+    expect(textOf(m.contentEl as HTMLElement)).toContain("MindGraph removes 2 notes from this vault. Your notes stay where they are.");
+    click(m.contentEl as HTMLElement, "Remove vault");
+    await flush();
+    expect(w.plugin.calls).toContain("stopAll");
+    expect(document.body.contains(m.modalEl as HTMLElement)).toBe(false);
+  });
+
+  test("Remove vault with removals still owed says how many", async () => {
+    const w = world();
+    w.left(3);
+    const m = new RemoveVaultModal(w.app as never, w.plugin as never);
+    m.open();
+    click(m.contentEl as HTMLElement, "Remove vault");
+    await flush();
+    expect(textOf(m.contentEl as HTMLElement)).toContain("MindGraph still has 3 of these notes.");
+  });
+
+  test("signing out asks whether to remove the notes; Keep them there removes nothing", async () => {
+    const w = world();
+    const m = new SignOutModal(w.app as never, w.plugin as never);
+    m.open();
+    expect(textOf(m.titleEl as HTMLElement)).toBe("Remove shared notes from MindGraph Cloud?");
+    click(m.contentEl as HTMLElement, "Keep them there");
+    await flush();
+    expect(w.plugin.calls).toContain("leave:false");
+    expect(document.body.contains(m.modalEl as HTMLElement)).toBe(false);
+  });
+
+  test("Remove notes that can't all go yet keeps the dialog open with the choice", async () => {
+    const w = world();
+    w.plugin.leaves = false;
+    const m = new SignOutModal(w.app as never, w.plugin as never);
+    m.open();
+    click(m.contentEl as HTMLElement, "Remove notes");
+    await flush();
+    expect(w.plugin.calls).toContain("leave:true");
+    expect(textOf(m.contentEl as HTMLElement)).toContain("MindGraph still has some of these notes. Try again, or keep them there.");
   });
 });
 

@@ -417,6 +417,11 @@ const STATUS_TEXT: Record<Status["kind"], string> = {
   out_of_credits: "MindGraph · out of credits",
 };
 
+/** A folder waiting to be confirmed on this device needs the reader even when every note is read. */
+export function withUnconfirmed(status: Status, unconfirmed: number): Status {
+  return status.kind === "up_to_date" && unconfirmed > 0 ? { kind: "needs_you" } : status;
+}
+
 export function statusText(status: Status): string {
   if (status.kind === "reading") return `MindGraph · reading ${status.done} of ${status.total}`;
   return STATUS_TEXT[status.kind];

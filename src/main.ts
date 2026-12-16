@@ -1,4 +1,5 @@
-import { Notice, Platform, Plugin, TFile, TFolder, requestUrl, type TAbstractFile } from "obsidian";
+import { FileSystemAdapter, Notice, Platform, Plugin, TFile, TFolder, requestUrl, type TAbstractFile } from "obsidian";
+import { linkCheck } from "./links";
 import {
   CLOUD_DASHBOARD,
   CloudSession,
@@ -10,7 +11,7 @@ import {
   type TokenSet,
 } from "./cloud-auth";
 import { cloudDestination, serverDestination, withStatus, type Destination } from "./destination";
-import { SyncEngine, statusText, type Blocker, type EngineState } from "./engine";
+import { SyncEngine, statusText, withUnconfirmed, type Blocker, type EngineState, type Status } from "./engine";
 import type { Manifest } from "./manifest";
 import { inFolder, type EligibilityRules, type SharedFolder } from "./privacy";
 import { requestUrlFetch } from "./transport";
@@ -39,6 +40,12 @@ const LOCAL = {
   /** The vault id this device sends for (D11). */
   sender: "mindgraph-sender",
   session: "mindgraph-session",
+  /**
+   * Shared folders confirmed on this device. A folder that reaches data.json
+   * any other way (synced from another device, edited by hand) is neither
+   * sent nor looked up from here until the reader confirms it (review, 2026-12-16).
+   */
+  confirmed: "mindgraph-confirmed-folders",
 } as const;
 
 /** SecretStorage ids (spec D3). */
@@ -147,7 +154,19 @@ export default class MindGraphPlugin extends Plugin {
   }
 
   refreshStatus(): void {
-    this.statusEl?.setText(statusText(this.engine.snapshot().status));
+    this.statusEl?.setText(statusText(this.status()));
+  }
+
+  /** The engine's status, except that a folder waiting to be confirmed here needs you. */
+  status(): Status {
+    return withUnconfirmed(this.engine.snapshot().status, this.unconfirmedFolders().length);
+  }
+
+  /** data.json changed on disk, usually through sync: take the new list, confirm nothing. */
+  async onExternalSettingsChange(): Promise<void> {
+    this.settings = { ...DEFAULTS, ...((await this.loadData()) as Partial<Settings> | null) };
+    this.changed();
+    this.engine.schedule();
   }
 
   async saveSettings(): Promise<void> {
@@ -156,11 +175,22 @@ export default class MindGraphPlugin extends Plugin {
   }
 
   rules(): EligibilityRules {
+    const confirmed = new Set(this.confirmedPaths());
     return {
-      folders: this.settings.folders,
+      folders: this.settings.folders.filter((f) => confirmed.has(f.path)),
       excluded: [this.app.vault.configDir],
       caseInsensitive: Platform.isMacOS || Platform.isWin,
+      throughLink: this.linkCheck(),
     };
+  }
+
+  /** D12 on desktop, where a vault can hold symbolic links; phones have none to follow. */
+  private linkCheck(): ((path: string) => boolean) | undefined {
+    const adapter = this.app.vault.adapter;
+    if (!Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter)) return undefined;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- desktop only, guarded above
+    const fs = require("fs") as typeof import("fs");
+    return linkCheck(adapter.getBasePath(), (p) => fs.realpathSync(p), Platform.isMacOS || Platform.isWin);
   }
 
   destination(): Destination | null {
@@ -340,18 +370,53 @@ export default class MindGraphPlugin extends Plugin {
     return this.settings.folders.find((f) => f.path === path);
   }
 
+  /** Paths confirmed on this device; the first run of this version adopts the list as it stands. */
+  private confirmedPaths(): string[] {
+    const stored = this.app.loadLocalStorage(LOCAL.confirmed) as unknown;
+    if (Array.isArray(stored)) return stored.filter((p): p is string => typeof p === "string");
+    const adopted = this.settings.folders.map((f) => f.path);
+    this.app.saveLocalStorage(LOCAL.confirmed, adopted);
+    return adopted;
+  }
+
+  private setConfirmed(paths: string[]): void {
+    this.app.saveLocalStorage(LOCAL.confirmed, [...new Set(paths)]);
+  }
+
+  /** Shared folders in data.json that this device hasn't confirmed (S6, Needs you). */
+  unconfirmedFolders(): SharedFolder[] {
+    const confirmed = new Set(this.confirmedPaths());
+    return this.settings.folders.filter((f) => !confirmed.has(f.path));
+  }
+
+  async confirmFolder(path: string): Promise<void> {
+    this.setConfirmed([...this.confirmedPaths(), path]);
+    this.changed();
+    await this.engine.checkAll();
+  }
+
   async shareFolder(path: string): Promise<void> {
     this.ensureVaultIdentity();
     this.settings.folders = [...this.settings.folders.filter((f) => f.path !== path), { path, level: "search" }];
+    this.setConfirmed([...this.confirmedPaths(), path]);
     await this.saveSettings();
     await this.engine.checkAll();
   }
 
   async stopSharing(path: string): Promise<void> {
     this.settings.folders = this.settings.folders.filter((f) => f.path !== path);
+    this.setConfirmed(this.confirmedPaths().filter((p) => p !== path));
     await this.saveSettings();
     await this.engine.checkAll();
     if (this.engine.pendingCount() === 0) new Notice(`${path} is no longer shared with MindGraph.`);
+  }
+
+  /** Remove vault (S7): every folder stops being shared, here and in data.json. */
+  async stopSharingAll(): Promise<void> {
+    this.settings.folders = [];
+    this.setConfirmed([]);
+    await this.saveSettings();
+    await this.engine.checkAll();
   }
 
   /** Markdown notes under a folder, for counts (S2, S3). */
@@ -384,6 +449,8 @@ export default class MindGraphPlugin extends Plugin {
         }
         return f;
       });
+      const follow = (p: string) => (p === oldPath || p.startsWith(`${oldPath}/`) ? file.path + p.slice(oldPath.length) : p);
+      this.setConfirmed(this.confirmedPaths().map(follow));
       if (moved) await this.saveSettings();
       for (const sent of this.engine.sentPaths()) {
         if (sent.startsWith(`${oldPath}/`)) this.engine.renamed(sent, file.path + sent.slice(oldPath.length));

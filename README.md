@@ -21,7 +21,7 @@ Sharing works only in a MindGraph Cloud organization with one member, because ot
 
 ## Disclosures
 
-- **Network use.** The plugin sends the text of notes in shared folders, and the questions you type, to the MindGraph server you choose. For a shared note it also sends its title and opening text as a search when you open it. Notes outside shared folders, or marked private, are never sent. Signing in to MindGraph Cloud sends your vault's name as the device's label, so you can tell devices apart in MindGraph.
+- **Network use.** The plugin sends the text of notes in shared folders, and the questions you type, to the MindGraph server you choose. For a shared note it also sends its title and opening text as a search when you open it. Notes outside shared folders, notes reached through a symbolic link, and notes marked private are never sent. A folder shared on another device is sent from this one only after you confirm it here. Signing in to MindGraph Cloud sends your vault's name as the device's label, so you can tell devices apart in MindGraph.
 - **Model providers.** MindGraph turns shared note text and your searches into search vectors with an embedding model: on MindGraph Cloud, the provider MindGraph uses; on another server, the one it is set up with.
 - **Account.** MindGraph Cloud needs an account. "Another server" does not.
 - **Uninstalling removes nothing from MindGraph.** To remove your notes from MindGraph first, use **Remove vault** in Settings.
