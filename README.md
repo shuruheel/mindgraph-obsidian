@@ -46,6 +46,6 @@ npm test
 npm run build   # writes main.js
 ```
 
-Copy `main.js` and `manifest.json` into `<vault>/.obsidian/plugins/mindgraph/` to try it.
+`./scripts/install.sh` installs the build into a vault.
 
 Spec: `docs/plans/obsidian-plugin.md` in the MindGraph workspace.
