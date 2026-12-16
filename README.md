@@ -26,6 +26,18 @@ Share chosen folders with [MindGraph](https://mindgraph.cloud) and see what rela
 - **Uninstalling removes nothing from MindGraph.** To remove your notes from MindGraph first, use **Remove vault** in Settings.
 - **The secret check is a backstop.** Notes that look like they hold a password or key are skipped, but the check catches common key shapes, not every secret. Don't keep secrets in shared folders.
 
+## Install before the directory listing
+
+On the computer where Obsidian runs, with Node.js 20 or later:
+
+```bash
+gh repo clone shuruheel/mindgraph-obsidian && cd mindgraph-obsidian
+./scripts/install.sh            # or: ./scripts/install.sh /path/to/vault
+```
+
+It builds the plugin, copies it into the vault's `.obsidian/plugins/mindgraph/` and turns it on.
+Restart Obsidian afterwards. Run it again after `git pull` to update.
+
 ## Development
 
 ```bash
