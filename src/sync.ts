@@ -5,7 +5,7 @@
  */
 
 import type { Manifest, NoteRecord } from "./manifest";
-import { eligibility, stripFrontmatter, type EligibilityRules, type Ineligible } from "./privacy";
+import { eligibility, placement, stripFrontmatter, type EligibilityRules, type Ineligible } from "./privacy";
 import { splitIntoSections } from "./sections";
 
 export interface VaultFile {
@@ -24,11 +24,11 @@ export interface RememberInput {
   custom_id: string;
   label: string;
   space_uid: string;
-  props: Record<string, unknown>;
 }
 
 export interface MemoryPort {
-  remember(input: RememberInput): Promise<void>;
+  /** Resolves with the node uid, when the server returns one. */
+  remember(input: RememberInput): Promise<string | void>;
   /** Resolves when the item is gone, including when it was already gone. */
   forget(customId: string): Promise<void>;
 }
@@ -40,8 +40,12 @@ export interface SyncOptions {
   sha256(text: string): Promise<string>;
   newId(): string;
   now(): number;
-  /** Most notes a first pass sends (spec D15): the newest are sent first. */
+  /** Most new notes this pass sends (spec D15): the newest are sent first. */
   firstShareCap?: number;
+  /** Called as notes are read: `done` of `total` changed notes. */
+  onProgress?(done: number, total: number): void;
+  /** Pause (D15): checked before each note; stops within one request. */
+  shouldStop?(): boolean;
 }
 
 export interface SyncReport {
@@ -51,12 +55,14 @@ export interface SyncReport {
   failed: Record<string, string>;
   /** Notes not sent this pass because of the first-share cap. */
   deferred: number;
+  /** The pass stopped early because of a pause. */
+  stopped: boolean;
 }
 
 export class FatalSyncError extends Error {
   constructor(
     message: string,
-    readonly kind: "signed_out" | "out_of_credits" | "unreachable",
+    readonly kind: "signed_out" | "out_of_credits" | "unreachable" | "busy",
   ) {
     super(message);
   }
@@ -71,6 +77,7 @@ export function classify(error: unknown): FatalSyncError | string {
   const e = error as { status?: number; code?: string; message?: string };
   if (e?.status === 401) return new FatalSyncError("signed out", "signed_out");
   if (e?.status === 402) return new FatalSyncError("out of credits", "out_of_credits");
+  if (e?.status === 429) return new FatalSyncError("busy", "busy");
   if (e?.status === 0 || (e?.status !== undefined && e.status >= 500)) {
     return new FatalSyncError("unreachable", "unreachable");
   }
@@ -83,7 +90,7 @@ export async function reconcile(
   memory: MemoryPort,
   opts: SyncOptions,
 ): Promise<SyncReport> {
-  const report: SyncReport = { sent: [], removed: [], skipped: {}, failed: {}, deferred: 0 };
+  const report: SyncReport = { sent: [], removed: [], skipped: {}, failed: {}, deferred: 0, stopped: false };
 
   // 1. Pending removals first (spec D7), only against this destination.
   await flushPending(manifest, memory);
@@ -100,7 +107,12 @@ export async function reconcile(
     let reason: Ineligible | "deleted" | null = null;
     if (!file) reason = "deleted";
     else {
-      const check = eligibility({ path, title: file.title, text: await vault.read(path) }, opts.rules);
+      // Private and secret checks depend on the text, which cannot have
+      // changed while the modification time is the same: skip the read.
+      const check =
+        file.mtime === record.mtime
+          ? placement(path, opts.rules)
+          : eligibility({ path, title: file.title, text: await vault.read(path) }, opts.rules);
       if (!check.ok) reason = check.reason;
       else if (check.folder.level !== record.level) reason = "not_shared"; // level changed: old form goes
     }
@@ -116,11 +128,26 @@ export async function reconcile(
   await flushPending(manifest, memory);
 
   // 3. Eligible notes, newest first: send new or changed ones.
-  const candidates = [...byPath.values()].sort((a, b) => b.mtime - a.mtime);
+  // Never read a note outside the shared folders (invariant 1 keeps it on
+  // the device anyway; this keeps it out of memory too). Full is batch B3.
+  const candidates = [...byPath.values()]
+    .filter((file) => {
+      const existing = manifest.notes[file.path];
+      if (existing && existing.mtime === file.mtime) return false;
+      const placed = placement(file.path, opts.rules);
+      return placed.ok && placed.folder.level === "search";
+    })
+    .sort((a, b) => b.mtime - a.mtime);
   let firstShareBudget = opts.firstShareCap ?? Number.POSITIVE_INFINITY;
+  let done = 0;
+  opts.onProgress?.(0, candidates.length);
   for (const file of candidates) {
+    if (opts.shouldStop?.()) {
+      report.stopped = true;
+      break;
+    }
+    opts.onProgress?.(done++, candidates.length);
     const existing = manifest.notes[file.path];
-    if (existing && existing.mtime === file.mtime) continue;
     const text = await vault.read(file.path);
     const check = eligibility({ path: file.path, title: file.title, text }, opts.rules);
     if (!check.ok) {
@@ -154,16 +181,19 @@ export async function reconcile(
     };
     const sections = splitIntoSections(body);
     const ids = sections.map((_, i) => customId(opts.vaultId, record.noteId, i));
+    const uids: string[] = [];
     try {
       for (let i = 0; i < sections.length; i++) {
         const heading = sections[i].heading;
-        await memory.remember({
+        // No props: the server keeps only its own fields on a memory, so the
+        // link back to the note is the custom_id and the returned uid.
+        const uid = await memory.remember({
           text: sections[i].text,
           custom_id: ids[i],
           label: i === 0 || !heading ? file.title : `${file.title} · ${heading}`,
           space_uid: opts.spaceUid,
-          props: { source: "obsidian", vault_id: opts.vaultId, note_id: record.noteId, path: file.path, content_sha256: sha },
         });
+        if (typeof uid === "string") uids.push(uid);
       }
     } catch (error) {
       const c = classify(error);
@@ -178,6 +208,7 @@ export async function reconcile(
       path: file.path,
       sha256: sha,
       sections: ids,
+      uids,
       mtime: file.mtime,
       readAt: opts.now(),
     };

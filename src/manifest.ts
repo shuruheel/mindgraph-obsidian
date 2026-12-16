@@ -14,6 +14,9 @@ export interface NoteRecord {
   sha256: string;
   /** custom_ids of the remembered sections, in order (Search only). */
   sections: string[];
+  /** Node uids the server returned for those sections, so the panel can map a
+   * result back to its note (the server keeps no caller props on memories). */
+  uids?: string[];
   /** File modification time when last read, to skip unchanged files cheaply. */
   mtime: number;
   readAt: number;

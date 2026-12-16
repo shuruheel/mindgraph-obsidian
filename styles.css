@@ -1,0 +1,11 @@
+.mindgraph-panel { display: flex; flex-direction: column; height: 100%; }
+.mindgraph-body { flex: 1; overflow-y: auto; }
+.mindgraph-foot { padding-top: var(--size-4-2); }
+.mindgraph-ask { width: 100%; }
+.mindgraph-title { font-weight: var(--font-semibold); }
+.mindgraph-status-line, .mindgraph-muted, .mindgraph-source { color: var(--text-muted); font-size: var(--font-ui-small); }
+.mindgraph-rows { list-style: none; padding-left: 0; }
+.mindgraph-rows li { margin-bottom: var(--size-4-2); }
+.mindgraph-source { margin-left: var(--size-4-2); }
+.mindgraph-passage { color: var(--text-muted); font-size: var(--font-ui-small); white-space: pre-wrap; }
+.mindgraph-ask-header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--size-4-2); }

@@ -32,6 +32,7 @@ class FakeMemory implements MemoryPort {
     if (this.failWith) throw this.failWith;
     this.calls.push(`remember ${input.custom_id}`);
     this.items.set(input.custom_id, input);
+    return `uid:${input.custom_id}`;
   }
   async forget(id: string) {
     if (this.failWith) throw this.failWith;
@@ -67,7 +68,9 @@ describe("reconcile", () => {
     const item = memory.items.get("obsidian:v1:note1#0")!;
     expect(item.space_uid).toBe("space:agent:user-1");
     expect(item.text).toBe("Alpha body");
-    expect(item.props).toMatchObject({ source: "obsidian", vault_id: "v1", path: "Notes/a.md" });
+    expect(item.label).toBe("a");
+    expect(Object.keys(item).sort()).toEqual(["custom_id", "label", "space_uid", "text"]);
+    expect(m.notes["Notes/a.md"].uids).toEqual(["uid:obsidian:v1:note1#0"]);
     // Nothing from the ineligible notes reached the server.
     expect(JSON.stringify([...memory.items.values()])).not.toMatch(/Hidden|AKIA|Not shared/);
   });
@@ -183,6 +186,6 @@ describe("reconcile", () => {
     memory.calls = [];
     await reconcile(m, vault, memory, opts());
     expect(memory.calls).toEqual(["remember obsidian:v1:note1#0"]);
-    expect(memory.items.get("obsidian:v1:note1#0")!.props.path).toBe("Notes/renamed.md");
+    expect(memory.items.get("obsidian:v1:note1#0")!.label).toBe("renamed");
   });
 });

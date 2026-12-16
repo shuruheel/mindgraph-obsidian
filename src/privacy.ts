@@ -126,6 +126,23 @@ export function sharedFolderFor(path: string, rules: EligibilityRules): SharedFo
 }
 
 /**
+ * The part of eligibility that depends only on the path and the rules, so a
+ * caller can rule a note out without reading it.
+ */
+export function placement(
+  path: string,
+  rules: EligibilityRules,
+): { ok: true; folder: SharedFolder } | { ok: false; reason: "not_markdown" | "excluded_folder" | "not_shared" } {
+  if (!path.toLowerCase().endsWith(".md")) return { ok: false, reason: "not_markdown" };
+  if (rules.excluded.some((folder) => inFolder(path, folder, rules.caseInsensitive))) {
+    return { ok: false, reason: "excluded_folder" };
+  }
+  const folder = sharedFolderFor(path, rules);
+  if (!folder) return { ok: false, reason: "not_shared" };
+  return { ok: true, folder };
+}
+
+/**
  * Whether a note may be sent, or looked up, at all (invariant 1). The panel
  * uses the same answer: an ineligible note makes no request.
  */
@@ -133,12 +150,9 @@ export function eligibility(
   note: NoteFacts,
   rules: EligibilityRules,
 ): { ok: true; folder: SharedFolder } | { ok: false; reason: Ineligible } {
-  if (!note.path.toLowerCase().endsWith(".md")) return { ok: false, reason: "not_markdown" };
-  if (rules.excluded.some((folder) => inFolder(note.path, folder, rules.caseInsensitive))) {
-    return { ok: false, reason: "excluded_folder" };
-  }
-  const folder = sharedFolderFor(note.path, rules);
-  if (!folder) return { ok: false, reason: "not_shared" };
+  const placed = placement(note.path, rules);
+  if (!placed.ok) return placed;
+  const folder = placed.folder;
   const front = parseFrontmatter(note.text);
   const flag = (front["mindgraph"] ?? "").toLowerCase();
   if (flag === "private" || flag === "skip") return { ok: false, reason: "private" };
