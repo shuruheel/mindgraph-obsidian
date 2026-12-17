@@ -12,6 +12,7 @@ import {
   type Journal,
   type JournalEntry,
   type MemoryPort,
+  type ReadState,
   type VaultFile,
 } from "./sync";
 
@@ -42,11 +43,14 @@ const memory: MemoryPort = {
   forget: async () => {},
 };
 
-/** A server: Documents by uid, one job each, identical text reused (D5 dedup). */
+/** A server: Documents by uid, one job each; identical text is reused
+ * whatever its read status or address, as the real server does. */
 class FakeDocuments implements DocumentPort {
-  docs = new Map<string, DocumentInput>();
-  jobs = new Map<string, "running" | "done" | "failed">();
+  docs = new Map<string, DocumentInput & { state: ReadState }>();
+  forgotten = new Set<string>();
   calls: string[] = [];
+  /** The next ingest is applied but its answer is lost. */
+  loseNext = false;
   private next = 0;
   async ingest(input: DocumentInput) {
     for (const [uid, doc] of this.docs) {
@@ -56,13 +60,22 @@ class FakeDocuments implements DocumentPort {
       }
     }
     const uid = `doc${++this.next}`;
-    this.docs.set(uid, input);
-    this.jobs.set(`job-${uid}`, "running");
+    this.docs.set(uid, { ...input, state: "running" });
     this.calls.push(`ingest ${uid}`);
+    if (this.loseNext) {
+      this.loseNext = false;
+      throw { status: 0, code: "unreachable" };
+    }
     return { uid, jobId: `job-${uid}` };
   }
   async job(id: string) {
-    return this.jobs.get(id) ?? "failed";
+    const uid = id.replace(/^job-/, "");
+    if (this.forgotten.has(uid)) return "unknown" as const;
+    return this.docs.get(uid)?.state ?? ("unknown" as const);
+  }
+  async describe(uid: string) {
+    const doc = this.docs.get(uid);
+    return doc ? { sourceUri: doc.source_uri, state: doc.state } : null;
   }
   async remove(uid: string) {
     this.calls.push(`remove ${uid}`);
@@ -72,7 +85,7 @@ class FakeDocuments implements DocumentPort {
     return [...this.docs].filter(([, d]) => d.source_uri.startsWith(prefix)).map(([uid]) => uid);
   }
   finish(uid: string, state: "done" | "failed") {
-    this.jobs.set(`job-${uid}`, state);
+    this.docs.get(uid)!.state = state;
   }
 }
 
@@ -119,6 +132,7 @@ describe("Full (spec D6)", () => {
       source_uri: sourceUri("v1", "note1"),
       content_type: "meeting_notes",
       space_uid: "space:agent:mcp:mindgraph-obsidian:u1",
+      state: "running",
     });
     expect(versions(m, "Projects/Acme call.md")).toEqual(["doc1:reading"]);
     expect(m.createdDocs).toEqual(["doc1"]);
@@ -292,6 +306,130 @@ describe("Full (spec D6)", () => {
     vault.set("Projects/a.md", "---\nmindgraph: private\n---\nText.", 2);
     await reconcile(emptyManifest(DEST), vault, sections, search);
     expect(forgotten).toEqual(["obsidian:v1:note1#0"]);
+  });
+
+  test("review 1: a lost answer, then the same text again: the reused Document is ours and still being read", async () => {
+    n = 0;
+    clock = 0;
+    const vault = new FakeVault();
+    const docs = new FakeDocuments();
+    const m = emptyManifest(DEST);
+    vault.set("Projects/a.md", "First.", 1);
+    await reconcile(m, vault, memory, opts(docs));
+    docs.finish("doc1", "done");
+    await reconcile(m, vault, memory, opts(docs));
+    vault.set("Projects/a.md", "Second.", 2);
+    clock = 2 + FULL_QUIET_MS;
+    docs.loseNext = true;
+    await expect(reconcile(m, vault, memory, opts(docs))).rejects.toThrow();
+    await reconcile(m, vault, memory, opts(docs));
+    // doc2 is still being read: doc1 stays until it is.
+    expect(versions(m, "Projects/a.md")).toEqual(["doc1:ready", "doc2:reading"]);
+    expect(docs.docs.has("doc1")).toBe(true);
+    expect(m.createdDocs).toContain("doc2");
+    // Private: both go.
+    vault.set("Projects/a.md", "---\nmindgraph: private\n---\nSecond.", 3);
+    docs.finish("doc2", "done");
+    await reconcile(m, vault, memory, opts(docs));
+    expect([...docs.docs.keys()]).toEqual([]);
+  });
+
+  test("review 2: a lost first answer, then an edit: the first Document is swept from the note's address", async () => {
+    n = 0;
+    clock = 0;
+    const vault = new FakeVault();
+    const docs = new FakeDocuments();
+    const m = emptyManifest(DEST);
+    const j = journal();
+    vault.set("Projects/a.md", "First draft.", 1);
+    docs.loseNext = true;
+    await expect(reconcile(m, vault, memory, opts(docs, { journal: j }))).rejects.toThrow();
+    vault.set("Projects/a.md", "Second draft.", 2);
+    await reconcile(m, vault, memory, opts(docs, { journal: j }));
+    expect(docs.docs.has("doc1")).toBe(false);
+    expect(versions(m, "Projects/a.md")).toEqual(["doc2:reading"]);
+  });
+
+  test("review 3: a job the server forgot is judged by the Document, not counted as failed", async () => {
+    n = 0;
+    clock = 0;
+    const vault = new FakeVault();
+    const docs = new FakeDocuments();
+    const m = emptyManifest(DEST);
+    vault.set("Projects/a.md", "Text.", 1);
+    await reconcile(m, vault, memory, opts(docs));
+    docs.finish("doc1", "done");
+    docs.forgotten.add("doc1");
+    const report = await reconcile(m, vault, memory, opts(docs));
+    expect(report.couldntRead).toEqual([]);
+    expect(versions(m, "Projects/a.md")).toEqual(["doc1:ready"]);
+    expect(docs.docs.has("doc1")).toBe(true);
+  });
+
+  test("review 4: a removal waiting on a read is reported, so the engine polls it", async () => {
+    n = 0;
+    clock = 0;
+    const vault = new FakeVault();
+    const docs = new FakeDocuments();
+    const m = emptyManifest(DEST);
+    vault.set("Projects/a.md", "Text.", 1);
+    await reconcile(m, vault, memory, opts(docs));
+    vault.files_.delete("Projects/a.md");
+    const report = await reconcile(m, vault, memory, opts(docs));
+    expect(report.waiting).toBe(1);
+  });
+
+  test("review 5: identical text another vault created is never claimed, even after a failed first send", async () => {
+    n = 0;
+    clock = 0;
+    const vault = new FakeVault();
+    const docs = new FakeDocuments();
+    await docs.ingest({ content: "Template.", title: "x", source_uri: "obsidian://v2/z", space_uid: "s" });
+    docs.finish("doc1", "done");
+    const m = emptyManifest(DEST);
+    const j = journal();
+    vault.set("Projects/a.md", "Template.", 1);
+    j.add("Projects/a.md", { noteId: "note9", ids: [], document: true });
+    await reconcile(m, vault, memory, opts(docs, { journal: j }));
+    expect(m.createdDocs ?? []).toEqual([]);
+    vault.files_.delete("Projects/a.md");
+    await reconcile(m, vault, memory, opts(docs, { journal: j }));
+    expect(docs.docs.has("doc1")).toBe(true);
+  });
+
+  test("review 6: an emptied Full note removes its Document", async () => {
+    n = 0;
+    clock = 0;
+    const vault = new FakeVault();
+    const docs = new FakeDocuments();
+    const m = emptyManifest(DEST);
+    vault.set("Projects/a.md", "Something sensitive.", 1);
+    await reconcile(m, vault, memory, opts(docs));
+    docs.finish("doc1", "done");
+    await reconcile(m, vault, memory, opts(docs));
+    vault.set("Projects/a.md", "", 2);
+    await reconcile(m, vault, memory, opts(docs));
+    expect(docs.docs.has("doc1")).toBe(false);
+    expect(versions(m, "Projects/a.md")).toEqual([]);
+  });
+
+  test("review 7 and 9: a reused Document still being read is reading, and a new read clears Couldn't read", async () => {
+    n = 0;
+    clock = 0;
+    const vault = new FakeVault();
+    const docs = new FakeDocuments();
+    const m = emptyManifest(DEST);
+    vault.set("Projects/a.md", "Same.", 1);
+    vault.set("Projects/b.md", "Same.", 2);
+    await reconcile(m, vault, memory, opts(docs));
+    expect(versions(m, "Projects/b.md")).toEqual(["doc1:reading"]);
+    docs.finish("doc1", "failed");
+    await reconcile(m, vault, memory, opts(docs));
+    expect(m.notes["Projects/a.md"].couldntRead).toBe(true);
+    vault.set("Projects/a.md", "New text.", 3);
+    clock = 3 + FULL_QUIET_MS;
+    await reconcile(m, vault, memory, opts(docs));
+    expect(m.notes["Projects/a.md"].couldntRead).toBe(false);
   });
 
   test("without a document port, Full folders send nothing", async () => {

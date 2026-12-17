@@ -115,10 +115,24 @@ function adapters(call: <T>(op: (client: MindGraph) => Promise<T>) => Promise<T>
         // A partial read (completed_with_errors) counts as failed (D6).
         return job.status === "completed" ? "done" : "failed";
       } catch (error) {
-        // The server forgot the job (a restart): the read did not finish.
-        if ((error as { status?: number })?.status === 404) return "failed";
+        // Finished jobs are kept a day, and a restart loses them: the
+        // Document's own status decides (sync.ts readState).
+        if ((error as { status?: number })?.status === 404) return "unknown";
         throw error;
       }
+    },
+    async describe(uid) {
+      let node;
+      try {
+        node = await call((c) => c.getNode(uid));
+      } catch (error) {
+        if ((error as { status?: number })?.status === 404) return null;
+        throw error;
+      }
+      const props = (node as { props?: Record<string, unknown> }).props ?? {};
+      const status = typeof props.processing_status === "string" ? props.processing_status : "";
+      const state = ["pending", "processing", "extracting"].includes(status) ? "running" : status === "completed" ? "done" : "failed";
+      return { sourceUri: typeof props.source_uri === "string" ? props.source_uri : "", state };
     },
     remove: (uid) => notFoundIsDone(call((c) => c.deleteDocument(uid))),
     list: async (prefix) => (await listDocuments(prefix)).map((d) => d.uid),

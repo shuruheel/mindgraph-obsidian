@@ -35,7 +35,7 @@ function world() {
   let answer: () => Promise<unknown> = async () => ({ graph: { nodes: [] } });
   const records = new Map<string, { mtime: number; readAt: number; documents?: { uid: string; state: string }[]; couldntRead?: boolean }>();
   let follow: (handles: string[], relations: string[]) => Promise<{ uid: string; title: string; type: string; text: string }[]> = async () => [];
-  let vaultDocs: { uid: string; title: string; created_at: number }[] = [];
+  let vaultDocs: { uid: string; title: string; source_uri: string; created_at: number }[] = [];
   const followed: string[][] = [];
   let state: EngineState = { status: { kind: "up_to_date" }, blockers: [], failed: {}, skippedSecrets: 0, readCount: 0 };
   let paused = false;
@@ -800,13 +800,29 @@ describe("S4 Related, Full (D8)", () => {
     w.note("Projects/Acme call.md", "Text", 1);
     w.open("Projects/Acme call.md");
     w.vaultDocs([
-      { uid: "old", title: "Acme call", created_at: 1 },
-      { uid: "new", title: "Acme call", created_at: 2 },
-      { uid: "x", title: "Other", created_at: 3 },
+      { uid: "old", title: "Acme call", source_uri: "obsidian://v1/n1", created_at: 1 },
+      { uid: "new", title: "Acme call", source_uri: "obsidian://v1/n1", created_at: 2 },
+      { uid: "x", title: "Other", source_uri: "obsidian://v1/n2", created_at: 3 },
     ]);
     graph(w);
     w.nodes([]);
     await panel(w);
     expect(w.followed[0]).toEqual(["CHUNK_OF", "new"]);
+  });
+
+  test("two notes with the same name: a reading device shows no From this note rather than the wrong one", async () => {
+    const w = world();
+    w.plugin.settings.folders = [{ path: "Projects", level: "full" }];
+    w.note("Projects/Meeting.md", "Text", 1);
+    w.open("Projects/Meeting.md");
+    w.vaultDocs([
+      { uid: "a", title: "Meeting", source_uri: "obsidian://v1/n1", created_at: 1 },
+      { uid: "b", title: "Meeting", source_uri: "obsidian://v1/n2", created_at: 2 },
+    ]);
+    graph(w);
+    w.nodes([]);
+    const view = await panel(w);
+    expect(w.followed).toEqual([]);
+    expect(textOf(contentOf(view))).toContain("Nothing related yet.");
   });
 });

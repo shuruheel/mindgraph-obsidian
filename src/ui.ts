@@ -62,7 +62,7 @@ const itemRow = (item: Item): Row => ({ title: item.title, source: item.type.rep
 export class MindGraphView extends ItemView {
   private cache = new Map<string, { rows: Row[]; full?: FullRows; at: number }>();
   /** A reading device's view of this vault's Documents, by destination (D8). */
-  private vaultDocs = new Map<string, Promise<{ uid: string; title: string; created_at: number }[]>>();
+  private vaultDocs = new Map<string, { at: number; docs: Promise<{ uid: string; title: string; source_uri: string; created_at: number }[]> }>();
   private askInput: HTMLInputElement | null = null;
   private question: string | null = null;
   private draft = "";
@@ -217,7 +217,8 @@ export class MindGraphView extends ItemView {
         const doc = full ? await this.documentFor(dest, file.path, file.basename) : undefined;
         const [res, taken] = await Promise.all([
           dest.related(query, { nodeLimit: 12, chunkLimit: 6 }),
-          doc ? fromThisNote(dest.graph, doc) : Promise.resolve(undefined),
+          // A failure here costs only this section, never Related.
+          doc ? fromThisNote(dest.graph, doc).catch(() => undefined) : Promise.resolve(undefined),
         ]);
         rows = this.rowsFrom(res, file.path);
         if (taken) {
@@ -268,14 +269,17 @@ export class MindGraphView extends ItemView {
     if (own) return own.uid;
     const vaultId = this.plugin.settings.vaultId;
     if (!vaultId) return undefined;
-    let docs = this.vaultDocs.get(dest.key);
-    if (!docs) {
-      docs = dest.listDocuments(sourceUri(vaultId, ""));
-      this.vaultDocs.set(dest.key, docs);
-      docs.catch(() => this.vaultDocs.delete(dest.key));
+    let entry = this.vaultDocs.get(dest.key);
+    if (!entry || Date.now() - entry.at > VAULT_DOCS_TTL_MS) {
+      entry = { at: Date.now(), docs: dest.listDocuments(sourceUri(vaultId, "")) };
+      this.vaultDocs.set(dest.key, entry);
+      entry.docs.catch(() => this.vaultDocs.delete(dest.key));
     }
-    const named = (await docs).filter((d) => d.title === title).sort((a, b) => b.created_at - a.created_at);
-    return named[0]?.uid;
+    const named = (await entry.docs).filter((d) => d.title === title).sort((a, b) => b.created_at - a.created_at);
+    // Two notes with this name (in different folders) can't be told apart
+    // here: show nothing rather than the wrong note's items.
+    if (new Set(named.map((d) => d.source_uri)).size !== 1) return undefined;
+    return named[0].uid;
   }
 
   /** Open a graph item at its source passage (D8): the first source in a note
@@ -625,6 +629,9 @@ export class ShareFolderModal extends Modal {
     this.contentEl.empty();
   }
 }
+
+/** How long a reading device trusts its list of this vault's Documents. */
+const VAULT_DOCS_TTL_MS = 5 * 60_000;
 
 /** A placeholder note id the length of a real one (a UUID). */
 const NOTE_ID = "00000000-0000-0000-0000-000000000000";

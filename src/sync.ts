@@ -42,13 +42,18 @@ export interface DocumentInput {
   space_uid: string;
 }
 
+export type ReadState = "running" | "done" | "failed";
+
 /** Full (spec D6): one Document per read of a note. */
 export interface DocumentPort {
   /** The Document's uid and the job reading it ("" when an identical
    * Document was reused and nothing is read). */
   ingest(input: DocumentInput): Promise<{ uid: string; jobId: string }>;
-  /** Where a job stands. A job the server no longer knows counts as failed. */
-  job(jobId: string): Promise<"running" | "done" | "failed">;
+  /** Where a job stands; "unknown" once the server has forgotten it (it
+   * keeps finished jobs a day, and a restart loses them). */
+  job(jobId: string): Promise<ReadState | "unknown">;
+  /** A Document's address and how its read stands; null when it is gone. */
+  describe(uid: string): Promise<{ sourceUri: string; state: ReadState } | null>;
   /** Resolves when the Document is gone, including when it was already gone. */
   remove(uid: string): Promise<void>;
   /** Uids of live Documents whose source_uri starts with `prefix`. */
@@ -124,6 +129,8 @@ export interface SyncReport {
   couldntRead: string[];
   /** When the next edited Full note becomes quiet enough to read. */
   nextAt: number | null;
+  /** Document removals waiting for a read to settle (they are polled too). */
+  waiting: number;
 }
 
 export class FatalSyncError extends Error {
@@ -179,9 +186,12 @@ export async function reconcile(
     reading: 0,
     couldntRead: [],
     nextAt: null,
+    waiting: 0,
   };
   const docs = opts.documents;
-  const flush = () => flushPending(manifest, memory, docs, () => report.mergedAway++);
+  const flush = async () => {
+    report.waiting = await flushPending(manifest, memory, docs, () => report.mergedAway++);
+  };
 
   // 1. Pending removals first (spec D7), only against this destination.
   await flush();
@@ -204,6 +214,16 @@ export async function reconcile(
   };
   const created = (uid: string) => {
     manifest.createdDocs = [...new Set([...(manifest.createdDocs ?? []), uid])];
+  };
+  // Every Document at a note's address that the note doesn't keep: left by a
+  // response that never arrived. They are this vault's (the address says so).
+  const sweep = async (noteId: string, keep: string[]) => {
+    if (!docs) return;
+    for (const uid of await docs.list(sourceUri(opts.vaultId, noteId))) {
+      if (keep.includes(uid)) continue;
+      created(uid);
+      queueRemove({ uid, jobId: "", state: "ready" });
+    }
   };
   const read = async (path: string): Promise<string | null> => {
     try {
@@ -234,6 +254,14 @@ export async function reconcile(
     if (reason) {
       queueForget(record.sections);
       for (const version of record.documents ?? []) queueRemove(version);
+      if (record.level === "full") {
+        try {
+          await sweep(record.noteId, []);
+        } catch (error) {
+          const c = classify(error);
+          if (c instanceof FatalSyncError) throw c;
+        }
+      }
       delete manifest.notes[path];
       report.removed.push(path);
     }
@@ -254,10 +282,7 @@ export async function reconcile(
     queueForget(entry.ids);
     if (entry.document && docs) {
       try {
-        for (const uid of await docs.list(sourceUri(opts.vaultId, entry.noteId))) {
-          created(uid);
-          queueRemove({ uid, jobId: "", state: "ready" });
-        }
+        await sweep(entry.noteId, []);
         entry.document = false;
       } catch (error) {
         const c = classify(error);
@@ -271,9 +296,9 @@ export async function reconcile(
   if (docs) {
     for (const [path, record] of Object.entries(manifest.notes)) {
       for (const version of record.documents?.filter((v) => v.state === "reading") ?? []) {
-        let state: "running" | "done" | "failed";
+        let state: ReadState;
         try {
-          state = await docs.job(version.jobId);
+          state = await readState(docs, version.uid, version.jobId);
         } catch (error) {
           const c = classify(error);
           if (c instanceof FatalSyncError) throw c;
@@ -340,7 +365,16 @@ export async function reconcile(
       continue;
     }
     if (check.folder.level === "full") {
-      if (!docs || !body.trim()) continue;
+      if (!docs) continue;
+      if (!body.trim()) {
+        // An emptied note keeps nothing in MindGraph (as Search only drops
+        // its sections); a note that was never read sends nothing.
+        if (existing) {
+          for (const version of existing.documents ?? []) queueRemove(version);
+          manifest.notes[file.path] = { ...existing, sha256: sha, documents: [], couldntRead: false, retry: false, mtime: file.mtime, readAt: opts.now() };
+        }
+        continue;
+      }
       if (existing) {
         // One read at a time, and an edit waits until the note is quiet (D6):
         // each read of a long note is a full, paid re-extraction.
@@ -358,45 +392,66 @@ export async function reconcile(
         budget--;
       }
       const noteId = existing?.noteId ?? opts.journal?.recall(file.path)?.noteId ?? opts.newId();
-      const mayExist = !!opts.journal?.recall(file.path)?.document;
+      const address = sourceUri(opts.vaultId, noteId);
       if (!existing) opts.journal?.add(file.path, { noteId, ids: [], document: true });
       let answer: { uid: string; jobId: string };
+      let state: ReadState;
+      let ours: boolean;
       try {
         answer = await docs.ingest({
           content: body,
           title: file.title,
-          source_uri: sourceUri(opts.vaultId, noteId),
+          source_uri: address,
           content_type: CONTENT_TYPE[check.folder.kind ?? "notes"],
           space_uid: opts.spaceUid,
         });
+        if (answer.jobId) {
+          state = "running";
+          ours = true;
+        } else {
+          // A reused Document: its own status says how its read stands, and
+          // its address whether this note made it (a response that never
+          // arrived) or something else did (identical text elsewhere).
+          const found = await docs.describe(answer.uid);
+          state = found?.state ?? "failed";
+          ours = found?.sourceUri === address;
+        }
+        if (ours) created(answer.uid);
+        // Documents at this address the note doesn't keep were left by lost
+        // responses, perhaps for text since changed: they go.
+        await sweep(noteId, [answer.uid, ...(existing?.documents ?? []).map((v) => v.uid)]);
       } catch (error) {
         const c = classify(error);
         if (c instanceof FatalSyncError) throw c;
         report.failed[file.path] = c;
         continue;
       }
-      if (existing && manifest.notes[file.path] !== existing) continue; // renamed meanwhile
-      // A new job means this vault created the Document; a reused one is
-      // ours only if a crash left this note's earlier send unrecorded.
-      if (answer.jobId || mayExist) created(answer.uid);
-      const version: FullVersion = {
-        uid: answer.uid,
-        sha256: sha,
-        jobId: answer.jobId,
-        state: answer.jobId ? "reading" : "ready",
-        at: opts.now(),
-      };
-      const previous = (existing?.documents ?? []).filter((v) => v.uid !== version.uid);
-      if (version.state === "ready") for (const old of previous) queueRemove(old);
-      else report.reading++;
+      if (existing && manifest.notes[file.path] !== existing) continue; // renamed meanwhile: the next send sweeps it
+      const previous = (existing?.documents ?? []).filter((v) => v.uid !== answer.uid);
+      const version: FullVersion = { uid: answer.uid, sha256: sha, jobId: answer.jobId, state: "reading", at: opts.now() };
+      let documents: FullVersion[];
+      let couldntRead = false;
+      if (state === "done") {
+        for (const old of previous) queueRemove(old);
+        documents = [{ ...version, state: "ready" }];
+      } else if (state === "running") {
+        report.reading++;
+        documents = [...previous, version];
+      } else {
+        // A reused Document whose read failed: the note keeps what it had.
+        if (ours) queueRemove({ ...version, state: "ready" });
+        documents = previous;
+        couldntRead = true;
+        report.couldntRead.push(file.path);
+      }
       manifest.notes[file.path] = {
         noteId,
         path: file.path,
         level: "full",
         sha256: sha,
         sections: [],
-        documents: version.state === "ready" ? [version] : [...previous, version],
-        couldntRead: version.state === "ready" ? false : existing?.couldntRead,
+        documents,
+        couldntRead,
         mtime: file.mtime,
         readAt: opts.now(),
       };
@@ -477,6 +532,15 @@ export async function reconcile(
   return report;
 }
 
+/** How a read stands: its job while the server knows it, else the Document. */
+export async function readState(docs: DocumentPort, uid: string, jobId: string): Promise<ReadState> {
+  if (jobId) {
+    const state = await docs.job(jobId);
+    if (state !== "unknown") return state;
+  }
+  return (await docs.describe(uid))?.state ?? "failed";
+}
+
 /** Whether a note on this device still uses the Document. */
 function inUse(manifest: Manifest, uid: string): boolean {
   return Object.values(manifest.notes).some((r) => r.documents?.some((v) => v.uid === uid));
@@ -495,8 +559,9 @@ async function flushPending(
   memory: MemoryPort,
   docs: DocumentPort | undefined,
   onMerged: () => void,
-): Promise<void> {
+): Promise<number> {
   const remaining = [];
+  let waiting = 0;
   const pending = manifest.pending;
   for (let i = 0; i < pending.length; i++) {
     const item = pending[i];
@@ -508,7 +573,12 @@ async function flushPending(
       if (item.document) {
         const { uid, jobId } = item.document;
         if (inUse(manifest, uid) || !manifest.createdDocs?.includes(uid)) continue;
-        if (!docs || (jobId && (await docs.job(jobId)) === "running")) {
+        if (!docs) {
+          remaining.push(item);
+          continue;
+        }
+        if (jobId && (await readState(docs, uid, jobId)) === "running") {
+          waiting++;
           remaining.push(item);
           continue;
         }
@@ -529,6 +599,7 @@ async function flushPending(
     }
   }
   manifest.pending = remaining;
+  return waiting;
 }
 
 /**

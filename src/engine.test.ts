@@ -51,6 +51,7 @@ function setup(over: Partial<EngineDeps> = {}) {
     documents: {
       ingest: async () => ({ uid: "doc", jobId: "" }),
       job: async () => "done",
+      describe: async () => null,
       remove: async () => {},
       list: async () => [],
     },

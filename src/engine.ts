@@ -395,7 +395,7 @@ export class SyncEngine {
       // becoming quiet, or the organization check, whichever is first.
       const waits: number[] = [];
       if (report.deferred > 0 && !report.stopped) waits.push(DEFERRED_MS);
-      if (report.reading > 0) waits.push(READING_POLL_MS);
+      if (report.reading > 0 || report.waiting > 0) waits.push(READING_POLL_MS);
       if (report.nextAt !== null) waits.push(Math.max(1_000, report.nextAt - this.deps.now()));
       if (recheckGate) waits.push(BACKOFF_MS[0]);
       if (waits.length > 0) this.schedule(Math.min(...waits));
