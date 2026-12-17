@@ -48,7 +48,17 @@ function setup(over: Partial<EngineDeps> = {}) {
     key: "https://api|org",
     spaceUid: "space:agent:mcp:mindgraph-obsidian:u1",
     memory,
+    documents: {
+      ingest: async () => ({ uid: "doc", jobId: "" }),
+      job: async () => "done",
+      describe: async () => null,
+      remove: async () => {},
+      list: async () => [],
+    },
     related: async () => ({ graph: { nodes: [] } }) as never,
+    graph: { follow: async () => [] },
+    provenance: async () => [],
+    listDocuments: async () => [],
   };
   const deps: EngineDeps = {
     vault,

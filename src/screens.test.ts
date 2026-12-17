@@ -33,7 +33,10 @@ function world() {
   let active: string | null = null;
   const requests: string[] = [];
   let answer: () => Promise<unknown> = async () => ({ graph: { nodes: [] } });
-  const records = new Map<string, { mtime: number; readAt: number }>();
+  const records = new Map<string, { mtime: number; readAt: number; documents?: { uid: string; state: string }[]; couldntRead?: boolean }>();
+  let follow: (handles: string[], relations: string[]) => Promise<{ uid: string; title: string; type: string; text: string }[]> = async () => [];
+  let vaultDocs: { uid: string; title: string; source_uri: string; created_at: number }[] = [];
+  const followed: string[][] = [];
   let state: EngineState = { status: { kind: "up_to_date" }, blockers: [], failed: {}, skippedSecrets: 0, readCount: 0 };
   let paused = false;
   let left = 0;
@@ -48,7 +51,7 @@ function world() {
   const app = {
     workspace: { getActiveFile: () => (active ? fileOf(active) : null), on: () => ({}) },
     vault: {
-      cachedRead: async (f: { path: string }) => notes.get(f.path)!.text,
+      cachedRead: async (f: { path: string }) => notes.get(f.path)?.text ?? "Note text.",
       getAllLoadedFiles: () => [],
       configDir: ".obsidian",
     },
@@ -64,6 +67,14 @@ function world() {
       requests.push(query);
       return answer();
     },
+    graph: {
+      follow: async (handles: string[], relations: string[]) => {
+        followed.push([relations[0], ...handles]);
+        return follow(handles, relations);
+      },
+    },
+    provenance: async () => [],
+    listDocuments: async () => vaultDocs,
   };
 
   const plugin = {
@@ -82,14 +93,14 @@ function world() {
     isSignedIn: () => plugin.signedIn,
     hasServerKey: () => plugin.hasKey,
     isSender: () => plugin.sender,
-    notesIn: () => Array.from({ length: plugin.counts.total }),
+    notesIn: () => Array.from({ length: plugin.counts.total }, (_, i) => ({ path: `Projects/n${i}.md`, basename: `n${i}` })),
     readIn: () => plugin.counts.read,
     signInToCloud: async () => void plugin.calls.push("signIn"),
     cancelSignIn: () => plugin.calls.push("cancelSignIn"),
     setServerKey: () => plugin.calls.push("setServerKey"),
     ensureVaultIdentity: () => {},
     saveSettings: async () => {},
-    shareFolder: async (p: string) => void plugin.calls.push(`share:${p}`),
+    shareFolder: async (p: string, level = "search") => void plugin.calls.push(`share:${p}:${level}`),
     stopSharing: async (p: string) => void plugin.calls.push(`stop:${p}`),
     stopSharingAll: async () => {
       plugin.calls.push("stopAll");
@@ -110,6 +121,8 @@ function world() {
       canQuery: () => plugin.gateOk,
       record: (path: string) => records.get(path),
       pathForNode: () => undefined,
+      pathForDocument: () => undefined,
+      retryRead: (path: string) => plugin.calls.push(`retry:${path}`),
       snapshot: () => state,
       isPaused: () => paused,
       sentPaths: () => sent,
@@ -139,6 +152,16 @@ function world() {
     read(path: string, mtime: number, readAt = Date.now()) {
       records.set(path, { mtime, readAt });
     },
+    full(path: string, mtime: number, record: { documents?: { uid: string; state: string }[]; couldntRead?: boolean }) {
+      records.set(path, { mtime, readAt: Date.now(), ...record });
+    },
+    follow(fn: typeof follow) {
+      follow = fn;
+    },
+    vaultDocs(docs: typeof vaultDocs) {
+      vaultDocs = docs;
+    },
+    followed,
     state(s: Partial<EngineState>) {
       state = { ...state, ...s };
     },
@@ -484,25 +507,45 @@ describe("S1 Where it runs and S2 Folders", () => {
 // ---- S3, S6, S7 ----------------------------------------------------------------
 
 describe("S3 Share", () => {
-  test("Search only on Cloud is free; the button names the count", () => {
+  const counted = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  test("Search only on Cloud is free; the button names the count", async () => {
     const w = world();
     w.plugin.counts = { total: 212, read: 0 };
     const m = new ShareFolderModal(w.app as never, w.plugin as never, "Projects");
     m.open();
     const el = m.modalEl as HTMLElement;
+    expect(textOf(el)).toContain("Counting notes…");
+    await counted();
     expect(textOf(m.titleEl as HTMLElement)).toBe("Share Projects with MindGraph?");
     expect(textOf(el)).toContain("Free.");
     expect(textOf(el)).toContain("Includes subfolders added later.");
     expect(textOf(el)).not.toContain("newest notes");
     click(el, "Share 212 notes");
-    expect(w.plugin.calls).toContain("share:Projects");
+    expect(w.plugin.calls).toContain("share:Projects:search");
   });
 
-  test("over the cap starts with the newest notes", () => {
+  test("Full shows its cost from the estimator (D13) and shares at that level", async () => {
+    const w = world();
+    w.plugin.counts = { total: 212, read: 0 };
+    const m = new ShareFolderModal(w.app as never, w.plugin as never, "Projects");
+    m.open();
+    await counted();
+    const el = m.modalEl as HTMLElement;
+    // 212 short notes: one page each, 2 credits a page.
+    expect(textOf(el)).toContain("Search, plus people, decisions and conflicts.");
+    expect(textOf(el)).toContain("Uses about 420 credits once; edits use more.");
+    (el.querySelectorAll("input[type=radio]")[0] as HTMLInputElement).dispatchEvent(new Event("change"));
+    click(el, "Share 212 notes");
+    expect(w.plugin.calls).toContain("share:Projects:full");
+  });
+
+  test("over the cap starts with the newest notes", async () => {
     const w = world();
     w.plugin.counts = { total: 2500, read: 0 };
     const m = new ShareFolderModal(w.app as never, w.plugin as never, "Projects");
     m.open();
+    await counted();
     expect(textOf(m.modalEl as HTMLElement)).toContain("Starts with the 2,000 newest notes.");
   });
 });
@@ -700,5 +743,86 @@ describe("after the B2 review", () => {
     const el = settings(w);
     expect(textOf(el)).toContain("The server address changed. Connect again to use it.");
     expect(buttons(el)).toContain("Connect");
+  });
+});
+
+describe("S4 Related, Full (D8)", () => {
+  const item = (uid: string, type = "Claim") => ({ uid, title: `${uid} title`, type, text: "" });
+  const graph = (w: World) =>
+    w.follow(async (_handles, relations) => {
+      if (relations[0] === "CHUNK_OF") return [item("c1", "Chunk")];
+      if (relations[0] === "EXTRACTED_FROM") return [item("own1"), item("own2", "Decision")];
+      return [item("other1")];
+    });
+
+  test("conflicts first, related without this note's own items, and From this note behind a disclosure", async () => {
+    const w = world();
+    w.plugin.settings.folders = [{ path: "Projects", level: "full" }];
+    w.note("Projects/a.md", "Acme budget is $40k", 1);
+    w.full("Projects/a.md", 1, { documents: [{ uid: "doc1", state: "ready" }] });
+    w.open("Projects/a.md");
+    graph(w);
+    w.nodes([
+      { uid: "own1", label: "own1", node_type: "Claim", content: "mine" },
+      { uid: "rel1", label: "Ana Ruiz", node_type: "Person", content: "CFO at Acme" },
+    ] as never);
+    const view = await panel(w);
+    const text = textOf(contentOf(view));
+    expect(w.followed[0]).toEqual(["CHUNK_OF", "doc1"]);
+    expect(text).toContain("Conflicts");
+    expect(text).toContain("other1 title");
+    expect(text).toContain("Ana Ruiz");
+    expect(text.indexOf("Conflicts")).toBeLessThan(text.indexOf("Related"));
+    const summary = contentOf(view).querySelector("details summary");
+    expect(summary?.textContent).toBe("From this note (2)");
+    // own1 is listed under From this note, never as related.
+    const related = [...contentOf(view).querySelectorAll("ul")][1];
+    expect(textOf(related as HTMLElement)).not.toContain("own1");
+  });
+
+  test("couldn't read this note: the previous version stays and Try again reads it", async () => {
+    const w = world();
+    w.plugin.settings.folders = [{ path: "Projects", level: "full" }];
+    w.note("Projects/a.md", "Text", 1);
+    w.full("Projects/a.md", 1, { documents: [{ uid: "doc1", state: "ready" }], couldntRead: true });
+    w.open("Projects/a.md");
+    graph(w);
+    w.nodes([]);
+    const view = await panel(w);
+    expect(textOf(contentOf(view))).toContain("Couldn't read this note.");
+    click(contentOf(view), "Try again");
+    expect(w.plugin.calls).toContain("retry:Projects/a.md");
+  });
+
+  test("a reading device finds the note's Document by its name", async () => {
+    const w = world();
+    w.plugin.settings.folders = [{ path: "Projects", level: "full" }];
+    w.note("Projects/Acme call.md", "Text", 1);
+    w.open("Projects/Acme call.md");
+    w.vaultDocs([
+      { uid: "old", title: "Acme call", source_uri: "obsidian://v1/n1", created_at: 1 },
+      { uid: "new", title: "Acme call", source_uri: "obsidian://v1/n1", created_at: 2 },
+      { uid: "x", title: "Other", source_uri: "obsidian://v1/n2", created_at: 3 },
+    ]);
+    graph(w);
+    w.nodes([]);
+    await panel(w);
+    expect(w.followed[0]).toEqual(["CHUNK_OF", "new"]);
+  });
+
+  test("two notes with the same name: a reading device shows no From this note rather than the wrong one", async () => {
+    const w = world();
+    w.plugin.settings.folders = [{ path: "Projects", level: "full" }];
+    w.note("Projects/Meeting.md", "Text", 1);
+    w.open("Projects/Meeting.md");
+    w.vaultDocs([
+      { uid: "a", title: "Meeting", source_uri: "obsidian://v1/n1", created_at: 1 },
+      { uid: "b", title: "Meeting", source_uri: "obsidian://v1/n2", created_at: 2 },
+    ]);
+    graph(w);
+    w.nodes([]);
+    const view = await panel(w);
+    expect(w.followed).toEqual([]);
+    expect(textOf(contentOf(view))).toContain("Nothing related yet.");
   });
 });

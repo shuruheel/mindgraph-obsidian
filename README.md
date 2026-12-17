@@ -2,12 +2,14 @@
 
 Share chosen folders with [MindGraph](https://mindgraph.cloud) and see what relates to the note you're writing. Notes you don't share stay in your vault.
 
-> Status: 0.1, Search only on MindGraph Cloud or your own MindGraph server.
+> Status: 0.2, Search only and Full on MindGraph Cloud or your own MindGraph server.
 
 ## What it does
 
-- **Share folders, not your vault.** Pick folders in Settings or from a folder's menu. Shared folders are **Search only**: MindGraph finds your notes by meaning. Nothing outside shared folders is sent. (**Full**, which also finds people, decisions and conflicts, comes in a later version.)
-- **Related panel.** For the open note: related notes and other items in MindGraph, each opening the note it came from.
+- **Share folders, not your vault.** Pick folders in Settings or from a folder's menu, and choose how each is read. Nothing outside shared folders is sent.
+  - **Search only**: MindGraph finds your notes by meaning. Free on MindGraph Cloud.
+  - **Full**: MindGraph also reads each note for the people, decisions, claims and open questions in it, and finds where your notes disagree. On MindGraph Cloud this uses credits; the share dialog shows an estimate first. An edited note is read again after it has been left alone for 30 minutes.
+- **Related panel.** For the open note: conflicts, related notes and other items in MindGraph, and, for a Full note, what MindGraph took from it. Each item opens the note it came from, at the passage.
 - **Ask.** Type a question and get the passages from your shared notes that answer it.
 - **Keep a note private.** The "Keep this note private" command, or `mindgraph: private` in a note's properties, keeps it out, and removes it if it was shared.
 
@@ -22,8 +24,10 @@ Sharing works only in a MindGraph Cloud organization with one member, because ot
 ## Disclosures
 
 - **Network use.** The plugin sends the text of notes in shared folders, and the questions you type, to the MindGraph server you choose. For a shared note it also sends its title and opening text as a search when you open it. Notes outside shared folders, notes reached through a symbolic link, and notes marked private are never sent. A folder shared on another device is sent from this one only after you confirm it here. Signing in to MindGraph Cloud sends your vault's name as the device's label, so you can tell devices apart in MindGraph.
-- **Model providers.** MindGraph turns shared note text and your searches into search vectors with an embedding model: on MindGraph Cloud, the provider MindGraph uses; on another server, the one it is set up with.
+- **Model providers.** MindGraph turns shared note text and your searches into search vectors with an embedding model, and reads Full notes with language models: on MindGraph Cloud, the providers MindGraph uses; on another server, the ones it is set up with.
+- **Where Full notes go.** A Full note is stored in MindGraph as a document in your personal space, with its name as the title. MindGraph doesn't send its title to outside services and doesn't add it to shared wiki articles.
 - **Account.** MindGraph Cloud needs an account. "Another server" does not.
+- **Payments.** The plugin is free, and so is Search only on MindGraph Cloud. Full on MindGraph Cloud uses credits from your MindGraph account, which you can buy in MindGraph. On your own server, Full costs what that server's model providers charge.
 - **Uninstalling removes nothing from MindGraph.** To remove your notes from MindGraph first, use **Remove vault** in Settings.
 - **The secret check is a backstop.** Notes that look like they hold a password or key are skipped, but the check catches common key shapes, not every secret. Don't keep secrets in shared folders.
 

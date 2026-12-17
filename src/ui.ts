@@ -19,8 +19,11 @@ import type { RetrieveContextResponse } from "mindgraph";
 import type MindGraphPlugin from "./main";
 import { FIRST_SHARE_CAP, statusText } from "./engine";
 import { validServerUrl } from "./destination";
-import { isRelatedItem, text } from "./related";
+import { fromThisNote, isRelatedItem, passageFor, text, type Item } from "./related";
+import type { Destination } from "./destination";
 import { eligibility, stripFrontmatter } from "./privacy";
+import { cloudFullCredits, costLine, requestBytes } from "./estimate";
+import { sourceUri } from "./sync";
 
 export const VIEW_TYPE = "mindgraph-panel";
 
@@ -44,10 +47,22 @@ interface Row {
   path?: string;
   /** Text to look for in the note when opening it. */
   passage?: string;
+  /** A graph item: opened at its source passage through provenance (D8). */
+  uid?: string;
 }
 
+interface FullRows {
+  conflicts: Row[];
+  items: Row[];
+  more: boolean;
+}
+
+const itemRow = (item: Item): Row => ({ title: item.title, source: item.type.replace(/_/g, " ").toLowerCase(), uid: item.uid });
+
 export class MindGraphView extends ItemView {
-  private cache = new Map<string, { rows: Row[]; at: number }>();
+  private cache = new Map<string, { rows: Row[]; full?: FullRows; at: number }>();
+  /** A reading device's view of this vault's Documents, by destination (D8). */
+  private vaultDocs = new Map<string, { at: number; docs: Promise<{ uid: string; title: string; source_uri: string; created_at: number }[]> }>();
   private askInput: HTMLInputElement | null = null;
   private question: string | null = null;
   private draft = "";
@@ -171,21 +186,48 @@ export class MindGraphView extends ItemView {
 
     body.createEl("div", { cls: "mindgraph-title", text: "MindGraph" });
     const record = plugin.engine.record(file.path);
-    const line =
-      !record ? "Waiting to be read" : record.mtime !== file.stat.mtime ? "Edited since last read" : `Last read ${ago(record.readAt)}`;
-    body.createEl("div", { cls: "mindgraph-status-line", text: line });
+    const full = check.folder.level === "full";
+    if (full && record?.couldntRead) {
+      // The note keeps its previous version (D6); Try again reads it at once.
+      body.createEl("div", { cls: "mindgraph-status-line", text: "Couldn't read this note." });
+      body.createEl("button", { text: "Try again" }).addEventListener("click", () => plugin.engine.retryRead(file.path));
+    } else {
+      const reading = full && record?.documents?.some((v) => v.state === "reading");
+      const line = !record
+        ? "Waiting to be read"
+        : record.mtime !== file.stat.mtime
+          ? "Edited since last read"
+          : reading
+            ? "Reading this note…"
+            : `Last read ${ago(record.readAt)}`;
+      body.createEl("div", { cls: "mindgraph-status-line", text: line });
+    }
 
     const key = `${dest.key}|${file.path}|${file.stat.mtime}`;
     let rows: Row[];
+    let fullRows: FullRows | undefined;
     let staleAt: number | null = null;
     try {
       const cached = this.cache.get(key);
-      if (cached) rows = cached.rows;
-      else {
+      if (cached) {
+        rows = cached.rows;
+        fullRows = cached.full;
+      } else {
         const query = `${file.basename}\n${stripFrontmatter(raw).slice(0, 2000)}`;
-        const res = await dest.related(query, { nodeLimit: 12, chunkLimit: 6 });
+        const doc = full ? await this.documentFor(dest, file.path, file.basename) : undefined;
+        const [res, taken] = await Promise.all([
+          dest.related(query, { nodeLimit: 12, chunkLimit: 6 }),
+          // A failure here costs only this section, never Related.
+          doc ? fromThisNote(dest.graph, doc).catch(() => undefined) : Promise.resolve(undefined),
+        ]);
         rows = this.rowsFrom(res, file.path);
-        this.cache.set(key, { rows, at: Date.now() });
+        if (taken) {
+          // Related leaves out what this note itself said (D8).
+          const own = new Set(taken.items.map((i) => i.uid));
+          rows = rows.filter((r) => !r.uid || !own.has(r.uid));
+          fullRows = { conflicts: taken.conflicts.map(itemRow), items: taken.items.map(itemRow), more: taken.more };
+        }
+        this.cache.set(key, { rows, full: fullRows, at: Date.now() });
       }
     } catch {
       const prior = [...this.cache.entries()].filter(([k]) => k.startsWith(`${dest.key}|${file.path}|`)).pop();
@@ -196,16 +238,65 @@ export class MindGraphView extends ItemView {
         return;
       }
       rows = prior[1].rows;
+      fullRows = prior[1].full;
       staleAt = prior[1].at;
     }
     if (gen !== this.generation) return;
     if (staleAt !== null) body.createEl("p", { cls: "mindgraph-muted", text: `Can't reach MindGraph. Showing results from ${ago(staleAt)}.` });
-    if (rows.length === 0) {
+    if (fullRows && fullRows.conflicts.length > 0) {
+      body.createEl("h6", { text: "Conflicts" });
+      this.list(body, fullRows.conflicts);
+    }
+    if (rows.length > 0) {
+      body.createEl("h6", { text: "Related" });
+      this.list(body, rows);
+    } else if (!fullRows || fullRows.conflicts.length === 0) {
       body.createEl("p", { text: "Nothing related yet." });
+    }
+    if (fullRows && fullRows.items.length > 0) {
+      const details = body.createEl("details", { cls: "mindgraph-from-note" });
+      details.createEl("summary", { text: `From this note (${fullRows.items.length}${fullRows.more ? "+" : ""})` });
+      this.list(details, fullRows.items);
+      if (fullRows.more) details.createEl("p", { cls: "mindgraph-muted", text: "+ more" });
+    }
+  }
+
+  /** The note's Document: the sending device's manifest, else this vault's
+   * Documents by title (the Document title is the note name, D6). */
+  private async documentFor(dest: Destination, path: string, title: string): Promise<string | undefined> {
+    const record = this.plugin.engine.record(path);
+    const own = record?.documents?.find((v) => v.state === "ready") ?? record?.documents?.[0];
+    if (own) return own.uid;
+    const vaultId = this.plugin.settings.vaultId;
+    if (!vaultId) return undefined;
+    let entry = this.vaultDocs.get(dest.key);
+    if (!entry || Date.now() - entry.at > VAULT_DOCS_TTL_MS) {
+      entry = { at: Date.now(), docs: dest.listDocuments(sourceUri(vaultId, "")) };
+      this.vaultDocs.set(dest.key, entry);
+      entry.docs.catch(() => this.vaultDocs.delete(dest.key));
+    }
+    const named = (await entry.docs).filter((d) => d.title === title).sort((a, b) => b.created_at - a.created_at);
+    // Two notes with this name (in different folders) can't be told apart
+    // here: show nothing rather than the wrong note's items.
+    if (new Set(named.map((d) => d.source_uri)).size !== 1) return undefined;
+    return named[0].uid;
+  }
+
+  /** Open a graph item at its source passage (D8): the first source in a note
+   * this vault knows, found by the quote; else the note opens at the top. */
+  private async openItem(uid: string): Promise<void> {
+    const dest = this.plugin.destination();
+    if (!dest) return;
+    let sources;
+    try {
+      sources = await dest.provenance(uid);
+    } catch {
       return;
     }
-    body.createEl("h6", { text: "Related" });
-    this.list(body, rows);
+    const at = passageFor(sources, (doc, title) =>
+      this.plugin.engine.pathForDocument(doc) ?? this.app.metadataCache.getFirstLinkpathDest(title, "")?.path,
+    );
+    if (at) await openAtPassage(this.app, at.path, at.quote);
   }
 
   private async renderAsk(body: HTMLElement, foot: HTMLElement, gen: number): Promise<void> {
@@ -262,6 +353,7 @@ export class MindGraphView extends ItemView {
         source: path ? (label.includes(" · ") ? label.slice(label.indexOf(" · ") + 3) : "note") : type.replace(/_/g, " ").toLowerCase(),
         path,
         passage: content,
+        uid: path ? undefined : uid || undefined,
       });
     }
     for (const chunk of res.chunks ?? []) {
@@ -290,6 +382,7 @@ export class MindGraphView extends ItemView {
       li.createSpan({ cls: "mindgraph-source", text: row.source });
       if (row.passage) li.createDiv({ cls: "mindgraph-passage", text: row.passage.slice(0, 280) });
       if (row.path) a.addEventListener("click", () => void openAtPassage(this.app, row.path!, row.passage));
+      else if (row.uid) a.addEventListener("click", () => void this.openItem(row.uid!));
     }
   }
 }
@@ -459,27 +552,76 @@ class FolderSuggestModal extends FuzzySuggestModal<TFolder> {
 // ---- S3 share, S7 stop, remove vault, sign-out -----------------------------------
 
 export class ShareFolderModal extends Modal {
+  private level: "full" | "search" = "search";
   constructor(app: App, private plugin: MindGraphPlugin, private folder: string) {
     super(app);
   }
   onOpen(): void {
-    const plugin = this.plugin;
-    const n = plugin.notesIn(this.folder).length;
     this.setTitle(`Share ${this.folder || "your whole vault"} with MindGraph?`);
+    this.contentEl.createEl("p", { cls: "mindgraph-muted", text: "Counting notes…" });
+    void this.count();
+  }
+
+  /** Eligible notes and what reading them with Full costs (D13), as the sync would send them. */
+  private async count(): Promise<void> {
+    const plugin = this.plugin;
+    const base = plugin.rules();
+    const rules = { ...base, folders: [...base.folders.filter((f) => f.path !== this.folder), { path: this.folder, level: "full" as const }] };
+    const spaceUid = plugin.destination()?.spaceUid ?? "";
+    const sizes: number[] = [];
+    try {
+      for (const file of plugin.notesIn(this.folder)) {
+        const text = await this.app.vault.cachedRead(file);
+        if (!eligibility({ path: file.path, title: file.basename, text }, rules).ok) continue;
+        const body = stripFrontmatter(text);
+        if (!body.trim()) continue;
+        // The note id is not handed out yet: a placeholder of the same length.
+        sizes.push(requestBytes({ content: body, title: file.basename, source_uri: sourceUri(plugin.settings.vaultId ?? NOTE_ID, NOTE_ID), space_uid: spaceUid }));
+      }
+    } catch {
+      this.contentEl.empty();
+      this.contentEl.createEl("p", { text: "Couldn't count the notes in this folder." });
+      new Setting(this.contentEl).addButton((b) =>
+        b.setButtonText("Try again").onClick(() => {
+          this.contentEl.empty();
+          this.onOpen();
+        }),
+      );
+      return;
+    }
+    this.render(sizes);
+  }
+
+  private render(sizes: number[]): void {
+    const plugin = this.plugin;
     const el = this.contentEl;
-    el.createEl("p", { text: "Search only · Finds notes by meaning." });
-    if (plugin.settings.destination === "cloud") el.createEl("p", { cls: "mindgraph-muted", text: "Free." });
+    el.empty();
+    const where = plugin.settings.destination === "cloud" ? "cloud" : "server";
+    const credits = cloudFullCredits(sizes);
+    const option = (level: "full" | "search", name: string, what: string) => {
+      const row = el.createEl("label", { cls: "mindgraph-option" });
+      const radio = row.createEl("input", { type: "radio" });
+      radio.name = "mindgraph-level";
+      radio.checked = this.level === level;
+      radio.addEventListener("change", () => (this.level = level));
+      row.createEl("strong", { text: ` ${name}` });
+      row.createEl("div", { text: what });
+      const cost = costLine(where, level, credits);
+      if (cost) row.createEl("div", { cls: "mindgraph-muted", text: cost });
+    };
+    option("full", "Full", "Search, plus people, decisions and conflicts.");
+    option("search", "Search only", "Finds notes by meaning.");
     el.createEl("p", { cls: "mindgraph-muted", text: "Includes subfolders added later." });
-    if (n > FIRST_SHARE_CAP) el.createEl("p", { text: `Starts with the ${FIRST_SHARE_CAP.toLocaleString()} newest notes.` });
+    if (sizes.length > FIRST_SHARE_CAP) el.createEl("p", { text: `Starts with the ${FIRST_SHARE_CAP.toLocaleString()} newest notes.` });
     new Setting(el)
       .addButton((b) => b.setButtonText("Cancel").onClick(() => this.close()))
       .addButton((b) =>
         b
-          .setButtonText(`Share ${n.toLocaleString()} notes`)
+          .setButtonText(`Share ${sizes.length.toLocaleString()} notes`)
           .setCta()
           .onClick(() => {
             this.close();
-            void plugin.shareFolder(this.folder);
+            void plugin.shareFolder(this.folder, this.level);
           }),
       );
   }
@@ -487,6 +629,12 @@ export class ShareFolderModal extends Modal {
     this.contentEl.empty();
   }
 }
+
+/** How long a reading device trusts its list of this vault's Documents. */
+const VAULT_DOCS_TTL_MS = 5 * 60_000;
+
+/** A placeholder note id the length of a real one (a UUID). */
+const NOTE_ID = "00000000-0000-0000-0000-000000000000";
 
 export class StopSharingModal extends Modal {
   constructor(app: App, private plugin: MindGraphPlugin, private folder: string) {
