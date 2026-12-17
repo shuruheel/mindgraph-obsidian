@@ -55,6 +55,9 @@ function setup(over: Partial<EngineDeps> = {}) {
       list: async () => [],
     },
     related: async () => ({ graph: { nodes: [] } }) as never,
+    graph: { follow: async () => [] },
+    provenance: async () => [],
+    listDocuments: async () => [],
   };
   const deps: EngineDeps = {
     vault,

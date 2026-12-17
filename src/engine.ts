@@ -193,6 +193,23 @@ export class SyncEngine {
     return undefined;
   }
 
+  /** The note a Full Document belongs to, on the sending device. */
+  pathForDocument(uid: string): string | undefined {
+    const notes = this.loadManifest()?.notes ?? {};
+    for (const [path, record] of Object.entries(notes)) if (record.documents?.some((v) => v.uid === uid)) return path;
+    return undefined;
+  }
+
+  /** Couldn't read this note → Try again: read it on the next pass, quiet period or not. */
+  retryRead(path: string): void {
+    const manifest = this.loadManifest();
+    const record = manifest?.notes[path];
+    if (!manifest || !record) return;
+    manifest.notes[path] = { ...record, sha256: "", mtime: 0, retry: true };
+    this.deps.store.save(`manifest:${manifest.destination}`, manifest);
+    void this.checkAll();
+  }
+
   /** What this device last sent for a note. */
   record(path: string): import("./manifest").NoteRecord | undefined {
     return this.loadManifest()?.notes[path];

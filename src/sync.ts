@@ -346,7 +346,7 @@ export async function reconcile(
         // each read of a long note is a full, paid re-extraction.
         if (existing.documents?.some((v) => v.state === "reading")) continue;
         const quietAt = file.mtime + quietMs;
-        if (opts.now() < quietAt) {
+        if (!existing.retry && opts.now() < quietAt) {
           report.nextAt = report.nextAt === null ? quietAt : Math.min(report.nextAt, quietAt);
           continue;
         }

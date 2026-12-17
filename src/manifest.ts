@@ -37,6 +37,8 @@ export interface NoteRecord {
   documents?: FullVersion[];
   /** Full: the last read failed and the note kept its previous version (D6). */
   couldntRead?: boolean;
+  /** Full: the reader asked to try again; the next pass reads it at once. */
+  retry?: boolean;
   /** File modification time when last read, to skip unchanged files cheaply. */
   mtime: number;
   readAt: number;

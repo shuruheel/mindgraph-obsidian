@@ -395,9 +395,9 @@ export default class MindGraphPlugin extends Plugin {
     await this.engine.checkAll();
   }
 
-  async shareFolder(path: string): Promise<void> {
+  async shareFolder(path: string, level: "full" | "search" = "search"): Promise<void> {
     this.ensureVaultIdentity();
-    this.settings.folders = [...this.settings.folders.filter((f) => f.path !== path), { path, level: "search" }];
+    this.settings.folders = [...this.settings.folders.filter((f) => f.path !== path), { path, level }];
     this.setConfirmed([...this.confirmedPaths(), path]);
     await this.saveSettings();
     await this.engine.checkAll();
