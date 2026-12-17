@@ -77,6 +77,8 @@ const BUSY_MS = 30_000;
 const DEFERRED_MS = 60_000;
 /** Progress is saved at most this often during a pass. */
 const CHECKPOINT_MS = 5_000;
+/** While a Full note is being read, its job is checked this often. */
+const READING_POLL_MS = 60_000;
 /** A second member joining is noticed within this long while Obsidian stays open. */
 const GATE_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -256,7 +258,9 @@ export class SyncEngine {
     let changed = false;
     for (const [path, entry] of Object.entries(j.entries)) {
       const adopted = Object.values(manifest.notes).some((r) => r.noteId === entry.noteId);
-      if (adopted || entry.ids.every((id) => queued.has(id))) {
+      // A Full entry has no custom_ids: it stays until its note is recorded or
+      // its Documents are found by source_uri and queued (sync step 2).
+      if (adopted || (!entry.document && entry.ids.every((id) => queued.has(id)))) {
         delete j.entries[path];
         changed = true;
       }
@@ -346,8 +350,9 @@ export class SyncEngine {
         // D15: a share takes the newest notes first; the rest follow next pass.
         firstShareCap: FIRST_SHARE_CAP,
         journal: this.loadJournal(dest.key),
-        checkpoint: () => {
-          if (this.deps.now() - lastSave < CHECKPOINT_MS) return;
+        documents: dest.documents,
+        checkpoint: (now) => {
+          if (!now && this.deps.now() - lastSave < CHECKPOINT_MS) return;
           lastSave = this.deps.now();
           this.save(manifest, epoch);
         },
@@ -365,14 +370,22 @@ export class SyncEngine {
       const failed = { ...this.state.failed };
       for (const path of [...report.sent, ...report.removed]) delete failed[path];
       Object.assign(failed, report.failed);
+      for (const path of report.couldntRead) failed[path] = "couldn't read";
       const skippedSecrets = Object.values(report.skipped).filter((r: Ineligible) => r === "secret").length;
       const readCount = Object.keys(manifest.notes).length;
       const extra = { failed, skippedSecrets, readCount, mergedAway: this.mergedAway };
-      if (report.deferred > 0 && !report.stopped) this.schedule(DEFERRED_MS);
-      else if (recheckGate) this.schedule(BACKOFF_MS[0]);
+      // The next pass: deferred notes, a Full read to check on, an edit
+      // becoming quiet, or the organization check, whichever is first.
+      const waits: number[] = [];
+      if (report.deferred > 0 && !report.stopped) waits.push(DEFERRED_MS);
+      if (report.reading > 0) waits.push(READING_POLL_MS);
+      if (report.nextAt !== null) waits.push(Math.max(1_000, report.nextAt - this.deps.now()));
+      if (recheckGate) waits.push(BACKOFF_MS[0]);
+      if (waits.length > 0) this.schedule(Math.min(...waits));
       if (report.stopped || this.paused) this.publish({ kind: "paused" }, extra);
       else if (Object.keys(failed).length > 0 || this.state.blockers.length > 0) this.publish({ kind: "needs_you" }, extra);
       else if (report.deferred > 0) this.publish({ kind: "reading", done: readCount, total: readCount + report.deferred }, extra);
+      else if (report.reading > 0) this.publish({ kind: "reading", done: readCount - report.reading, total: readCount }, extra);
       else this.publish({ kind: "up_to_date" }, extra);
     } catch (error) {
       // Whatever was done before the error is kept, pending removals included.

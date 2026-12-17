@@ -6,7 +6,7 @@
 
 import { MindGraph, MindGraphError, type RetrieveContextResponse } from "mindgraph";
 import { CloudSession, SignedOutError, UnreachableError, personalSpaceUid, type FetchLike } from "./cloud-auth";
-import type { MemoryPort, RememberInput } from "./sync";
+import type { DocumentPort, MemoryPort, RememberInput } from "./sync";
 
 export interface Destination {
   /** Server URL and organization; pending removals are keyed by it (D7). */
@@ -14,6 +14,8 @@ export interface Destination {
   /** The personal Space notes go to (D16). */
   spaceUid: string;
   memory: MemoryPort;
+  /** Full (D6): Documents in the personal Space. */
+  documents: DocumentPort;
   related(query: string, opts: { nodeLimit: number; chunkLimit: number }): Promise<RetrieveContextResponse>;
 }
 
@@ -54,8 +56,53 @@ function adapters(call: <T>(op: (client: MindGraph) => Promise<T>) => Promise<T>
       }
     },
   };
+  const notFoundIsDone = async (op: Promise<unknown>) => {
+    try {
+      await op;
+    } catch (error) {
+      if ((error as { status?: number })?.status === 404) return;
+      throw error;
+    }
+  };
+  const documents: DocumentPort = {
+    async ingest(input) {
+      const res = await call((c) =>
+        c.ingestDocument({
+          content: input.content,
+          title: input.title,
+          source_uri: input.source_uri,
+          content_type: input.content_type,
+          space_uid: input.space_uid || undefined,
+        }),
+      );
+      return { uid: res.document_uid, jobId: res.job_id ?? "" };
+    },
+    async job(jobId) {
+      try {
+        const job = await call((c) => c.getJob(jobId));
+        if (job.status === "pending" || job.status === "processing") return "running";
+        // A partial read (completed_with_errors) counts as failed (D6).
+        return job.status === "completed" ? "done" : "failed";
+      } catch (error) {
+        // The server forgot the job (a restart): the read did not finish.
+        if ((error as { status?: number })?.status === 404) return "failed";
+        throw error;
+      }
+    },
+    remove: (uid) => notFoundIsDone(call((c) => c.deleteDocument(uid))),
+    async list(prefix) {
+      const uids: string[] = [];
+      for (let offset = 0; ; ) {
+        const page = await call((c) => c.listDocuments({ source_uri_prefix: prefix, limit: 500, offset }));
+        uids.push(...page.documents.map((d) => d.uid));
+        if (!page.has_more || page.documents.length === 0) return uids;
+        offset += page.documents.length;
+      }
+    },
+  };
   return {
     memory,
+    documents,
     related: (query: string, opts: { nodeLimit: number; chunkLimit: number }) =>
       call((c) =>
         c.retrieveContext({ query, node_limit: opts.nodeLimit, chunk_limit: opts.chunkLimit, article_limit: 0 }),

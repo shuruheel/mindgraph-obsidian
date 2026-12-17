@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "mindgraph": "github:shuruheel/mindgraph-ts#2e468081ec711fbac9169609f8abaecb9a9cfa0c"
+    "mindgraph": "github:shuruheel/mindgraph-ts#728bfe0b8c87940f264e35c8fe48d56510e984c4"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
