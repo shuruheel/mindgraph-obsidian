@@ -72,8 +72,7 @@ export default class MindGraphPlugin extends Plugin {
     this.session = new CloudSession(this.sessionStore(), this.fetchFn, () => this.changed());
     this.engine = new SyncEngine({
       vault: {
-        files: () =>
-          this.app.vault.getMarkdownFiles().map((f) => ({ path: f.path, title: f.basename, mtime: f.stat.mtime })),
+        files: () => this.sharedNotes().map((f) => ({ path: f.path, title: f.basename, mtime: f.stat.mtime })),
         read: (path) => {
           const file = this.app.vault.getFileByPath(path);
           if (!file) return Promise.reject(new Error("missing"));
@@ -184,7 +183,12 @@ export default class MindGraphPlugin extends Plugin {
     };
   }
 
-  /** D12 on desktop, where a vault can hold symbolic links; phones have none to follow. */
+  /**
+   * D12 on desktop, where a vault can hold symbolic links; phones have none to
+   * follow. The plugin's only use of Node's fs: `realpathSync` on notes in
+   * shared folders, which reads no file contents. Obsidian's API can't tell a
+   * symbolic link apart, and one could lead outside the vault.
+   */
   private linkCheck(): ((path: string) => boolean) | undefined {
     const adapter = this.app.vault.adapter;
     if (!Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter)) return undefined;
@@ -419,12 +423,30 @@ export default class MindGraphPlugin extends Plugin {
     await this.engine.checkAll();
   }
 
-  /** Markdown notes under a folder, for counts (S2, S3). */
+  /**
+   * Markdown notes under a folder, found by walking that folder only (S2, S3).
+   * The plugin never lists the rest of the vault (D12).
+   */
   notesIn(path: string): TFile[] {
     const ci = this.rules().caseInsensitive;
-    return this.app.vault
-      .getMarkdownFiles()
-      .filter((f) => inFolder(f.path, path, ci) && !inFolder(f.path, this.app.vault.configDir, ci));
+    const root = path ? this.app.vault.getFolderByPath(path) : this.app.vault.getRoot();
+    const notes: TFile[] = [];
+    const walk = (folder: TFolder) => {
+      for (const child of folder.children) {
+        if (inFolder(child.path, this.app.vault.configDir, ci)) continue;
+        if (child instanceof TFolder) walk(child);
+        else if (child instanceof TFile && child.extension.toLowerCase() === "md") notes.push(child);
+      }
+    };
+    if (root) walk(root);
+    return notes;
+  }
+
+  /** The notes in shared folders, the only ones the sync ever lists (D12). */
+  sharedNotes(): TFile[] {
+    const notes = new Map<string, TFile>();
+    for (const folder of this.settings.folders) for (const note of this.notesIn(folder.path)) notes.set(note.path, note);
+    return [...notes.values()];
   }
 
   readIn(path: string): number {

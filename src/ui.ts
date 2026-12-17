@@ -537,9 +537,8 @@ class FolderSuggestModal extends FuzzySuggestModal<TFolder> {
   }
   getItems(): TFolder[] {
     const configDir = this.app.vault.configDir;
-    return this.app.vault
-      .getAllLoadedFiles()
-      .filter((f): f is TFolder => f instanceof TFolder && !f.path.startsWith(configDir));
+    // Folders only: choosing what to share never lists the notes in them.
+    return this.app.vault.getAllFolders(true).filter((f) => !f.path.startsWith(configDir));
   }
   getItemText(folder: TFolder): string {
     return folder.path || "/";

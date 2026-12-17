@@ -29,6 +29,7 @@ Sharing works only in a MindGraph Cloud organization with one member, because ot
 - **Account.** MindGraph Cloud needs an account. "Another server" does not.
 - **Payments.** The plugin is free, and so is Search only on MindGraph Cloud. Full on MindGraph Cloud uses credits from your MindGraph account, which you can buy in MindGraph. On your own server, Full costs what that server's model providers charge.
 - **Uninstalling removes nothing from MindGraph.** To remove your notes from MindGraph first, use **Remove vault** in Settings.
+- **Files.** The plugin lists and reads only the notes in shared folders, through Obsidian's vault API; choosing a folder to share lists folders, not notes. On desktop it also asks the file system for the real location of those notes, so a note reached through a symbolic link, which can point outside the vault, is never sent. That one call reads no file contents, and the plugin writes no files.
 - **The secret check is a backstop.** Notes that look like they hold a password or key are skipped, but the check catches common key shapes, not every secret. Don't keep secrets in shared folders.
 
 ## Install from source
