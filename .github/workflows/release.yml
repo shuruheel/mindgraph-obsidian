@@ -24,6 +24,8 @@ jobs:
           test "$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != manifest $v"; exit 1; }
           node -e 'const v=require("./versions.json"); if(!v[process.argv[1]]) process.exit(1)' "$v" || { echo "versions.json has no $v"; exit 1; }
       - run: npm test
+      # The Obsidian directory's automated review (eslint-plugin-obsidianmd).
+      - run: npm run lint:directory
       - run: npm run build
       - uses: actions/attest-build-provenance@v4
         with:

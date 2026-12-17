@@ -467,6 +467,13 @@ describe("S1 Where it runs and S2 Folders", () => {
     expect(textOf(settings(w))).toContain("Search only · 212 notes");
   });
 
+  test("a Full folder says Full", () => {
+    const w = world();
+    w.plugin.settings.folders = [{ path: "Projects", level: "full" }];
+    w.plugin.counts = { total: 12, read: 12 };
+    expect(textOf(settings(w))).toContain("Full · 12 notes");
+  });
+
   test("a team organization can't share", () => {
     const w = world();
     w.state({ blockers: ["team_organization"] });

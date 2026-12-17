@@ -13,4 +13,6 @@ jobs:
           node-version: "22"
       - run: npm ci
       - run: npm test
+      # The Obsidian directory's automated review (eslint-plugin-obsidianmd).
+      - run: npm run lint:directory
       - run: npm run build

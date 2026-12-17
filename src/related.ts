@@ -12,7 +12,8 @@ export function text(node: GraphNode, key: string): string {
   const direct = (node as Record<string, unknown>)[key];
   if (typeof direct === "string") return direct;
   const props = (node as { props?: Record<string, unknown> }).props;
-  return typeof props?.[key] === "string" ? (props[key] as string) : "";
+  const value = props?.[key];
+  return typeof value === "string" ? value : "";
 }
 
 /**

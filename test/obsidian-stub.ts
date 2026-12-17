@@ -82,6 +82,10 @@ class ButtonComponent {
     this.buttonEl.classList.add("mod-warning");
     return this;
   }
+  setDestructive() {
+    this.buttonEl.classList.add("mod-warning");
+    return this;
+  }
   setIcon(icon: string) {
     this.buttonEl.setAttribute("data-icon", icon);
     return this;
@@ -219,11 +223,57 @@ export class ItemView {
   registerEvent(_e: unknown): void {}
 }
 
+type Def = {
+  type?: "group" | "list";
+  heading?: string;
+  items?: Def[];
+  emptyState?: string;
+  addItem?: { name: string; action: (el: HTMLElement) => void };
+  name?: string;
+  desc?: string;
+  visible?: boolean | (() => boolean);
+  render?: (setting: Setting, group: unknown) => void;
+};
+
+const shown = (d: Def) => (typeof d.visible === "function" ? d.visible() : d.visible !== false);
+
+/** Renders declarative settings (Obsidian 1.13+) the way the app lays them out. */
+function renderDef(container: HTMLElement, d: Def): void {
+  if (!shown(d)) return;
+  if (d.type) {
+    if (d.heading) new Setting(container).setName(d.heading).setHeading();
+    if (d.addItem) {
+      const add = d.addItem;
+      const button = container.createEl("button", { text: add.name });
+      button.addEventListener("click", () => add.action(button));
+    }
+    const items = (d.items ?? []).filter(shown);
+    if (d.type === "list" && items.length === 0 && d.emptyState) container.createEl("p", { text: d.emptyState });
+    for (const item of items) renderDef(container, item);
+    return;
+  }
+  const s = new Setting(container);
+  if (d.name) s.setName(d.name);
+  if (d.desc) s.setDesc(d.desc);
+  d.render?.(s, null);
+}
+
 export class PluginSettingTab {
   containerEl: HTMLDivElement;
   constructor(public app: unknown, public plugin: unknown) {
     this.containerEl = document.body.createDiv({ cls: "settings" });
   }
+  getSettingDefinitions(): Def[] {
+    return [];
+  }
+  display(): void {
+    this.containerEl.empty();
+    for (const d of this.getSettingDefinitions()) renderDef(this.containerEl, d);
+  }
+  update(): void {
+    this.display();
+  }
+  hide(): void {}
 }
 
 export class Plugin {}

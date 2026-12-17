@@ -81,9 +81,9 @@ function adapters(call: <T>(op: (client: MindGraph) => Promise<T>) => Promise<T>
   };
   const graph: GraphPort = {
     async follow(handles, relations, direction, limit) {
-      const res = (await call((c) =>
+      const res: NavigateResult = await call((c) =>
         c.navigate({ action: "follow", handles, relations, direction, depth: 1, limit }),
-      )) as NavigateResult;
+      );
       return (res.items ?? []).map((i): Item => ({ uid: i.uid, title: i.title, type: i.type, text: i.text }));
     },
   };

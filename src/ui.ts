@@ -13,6 +13,8 @@ import {
   Setting,
   TFolder,
   debounce,
+  type SettingDefinition,
+  type SettingDefinitionItem,
   type WorkspaceLeaf,
 } from "obsidian";
 import type { RetrieveContextResponse } from "mindgraph";
@@ -169,7 +171,7 @@ export class MindGraphView extends ItemView {
       } else if (check.reason === "private") {
         body.createEl("p", { text: "This note is private." });
         body.createEl("button", { text: "Share this note" }).addEventListener("click", () => {
-          void this.app.fileManager.processFrontMatter(file, (fm) => {
+          void this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
             delete fm.mindgraph;
           });
         });
@@ -184,12 +186,12 @@ export class MindGraphView extends ItemView {
       return;
     }
 
-    body.createEl("div", { cls: "mindgraph-title", text: "MindGraph" });
+    body.createDiv({ cls: "mindgraph-title", text: "MindGraph" });
     const record = plugin.engine.record(file.path);
     const full = check.folder.level === "full";
     if (full && record?.couldntRead) {
       // The note keeps its previous version (D6); Try again reads it at once.
-      body.createEl("div", { cls: "mindgraph-status-line", text: "Couldn't read this note." });
+      body.createDiv({ cls: "mindgraph-status-line", text: "Couldn't read this note." });
       body.createEl("button", { text: "Try again" }).addEventListener("click", () => plugin.engine.retryRead(file.path));
     } else {
       const reading = full && record?.documents?.some((v) => v.state === "reading");
@@ -200,7 +202,7 @@ export class MindGraphView extends ItemView {
           : reading
             ? "Reading this note…"
             : `Last read ${ago(record.readAt)}`;
-      body.createEl("div", { cls: "mindgraph-status-line", text: line });
+      body.createDiv({ cls: "mindgraph-status-line", text: line });
     }
 
     const key = `${dest.key}|${file.path}|${file.stat.mtime}`;
@@ -409,6 +411,8 @@ async function openAtPassage(app: App, path: string, passage?: string): Promise<
 
 export class MindGraphSettingTab extends PluginSettingTab {
   private unsubscribe: (() => void) | null = null;
+  /** What is being typed for Another server, kept across re-renders. */
+  private form = { url: "", key: "", status: "" };
 
   constructor(app: App, private plugin: MindGraphPlugin) {
     super(app, plugin);
@@ -419,114 +423,170 @@ export class MindGraphSettingTab extends PluginSettingTab {
     this.unsubscribe = null;
   }
 
-  display(): void {
-    if (!this.unsubscribe) this.unsubscribe = this.plugin.subscribe(() => this.display());
-    const { containerEl } = this;
+  /** S1 and S2 (UX doc) as declarative settings, so they appear in Obsidian's settings search. */
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    if (!this.unsubscribe) this.unsubscribe = this.plugin.subscribe(() => this.update());
     const plugin = this.plugin;
-    containerEl.empty();
     const where = plugin.settings.destination;
-
-    new Setting(containerEl).setName("Where MindGraph runs").addDropdown((dropdown) =>
-      dropdown
-        .addOption("", "")
-        .addOption("cloud", "MindGraph Cloud")
-        .addOption("server", "Another server")
-        .setValue(where ?? "")
-        .setDisabled(where !== null && (plugin.isSignedIn() || plugin.hasServerKey()))
-        .onChange(async (value) => {
-          plugin.settings.destination = (value || null) as typeof where;
-          await plugin.saveSettings();
-        }),
-    );
-
-    if (where === "cloud") this.cloud(containerEl);
-    if (where === "server") this.server(containerEl);
-    if (!plugin.destination()) return;
+    const connection: SettingDefinition[] = [
+      {
+        name: "Where MindGraph runs",
+        render: (s) =>
+          void s.addDropdown((dropdown) =>
+            dropdown
+              .addOption("", "")
+              .addOption("cloud", "MindGraph Cloud")
+              .addOption("server", "Another server")
+              .setValue(where ?? "")
+              .setDisabled(where !== null && (plugin.isSignedIn() || plugin.hasServerKey()))
+              .onChange(async (value) => {
+                plugin.settings.destination = (value || null) as typeof where;
+                await plugin.saveSettings();
+                this.update();
+              }),
+          ),
+      },
+    ];
+    if (where === "cloud") connection.push(this.cloud());
+    if (where === "server") connection.push(...this.server());
+    const items: SettingDefinitionItem[] = [{ type: "group", items: connection }];
+    if (!plugin.destination()) return items;
 
     const blockers = plugin.engine.snapshot().blockers;
-    const heading = new Setting(containerEl).setName("Shared folders").setHeading();
+    const canShare = !blockers.includes("team_organization") && !blockers.includes("organization_unknown");
+    const folders: SettingDefinition[] = [];
     if (blockers.includes("team_organization")) {
-      containerEl.createEl("p", { text: "Sharing is available in organizations with one member." });
+      folders.push({ id: "team", name: "", desc: "Sharing is available in organizations with one member." });
     } else if (blockers.includes("organization_unknown")) {
-      new Setting(containerEl)
-        .setDesc("Couldn't check who else is in your organization.")
-        .addButton((b) => b.setButtonText("Try again").onClick(() => void plugin.engine.checkAll()));
-    } else {
-      heading.addButton((b) =>
-        b.setButtonText("Share folder…").onClick(() =>
-          new FolderSuggestModal(this.app, (folder) => new ShareFolderModal(this.app, plugin, folder.path).open()).open(),
-        ),
-      );
-    }
-    if (plugin.settings.folders.length === 0) {
-      containerEl.createEl("p", { text: "No shared folders yet." });
+      folders.push({
+        id: "unknown",
+        name: "",
+        desc: "Couldn't check who else is in your organization.",
+        render: (s) => void s.addButton((b) => b.setButtonText("Try again").onClick(() => void plugin.engine.checkAll())),
+      });
     }
     for (const folder of plugin.settings.folders) {
       const total = plugin.notesIn(folder.path).length;
       const read = plugin.readIn(folder.path);
-      new Setting(containerEl)
-        .setName(folder.path || "/")
-        .setDesc(`Search only · ${read === total ? `${total} notes` : `${read} of ${total} read`}`)
-        .addExtraButton((b) =>
-          b.setIcon("x").setTooltip("Stop sharing…").onClick(() => new StopSharingModal(this.app, plugin, folder.path).open()),
-        );
+      folders.push({
+        id: `folder:${folder.path}`,
+        name: folder.path || "/",
+        desc: `${folder.level === "full" ? "Full" : "Search only"} · ${read === total ? `${total} notes` : `${read} of ${total} read`}`,
+        render: (s) =>
+          void s.addExtraButton((b) =>
+            b.setIcon("x").setTooltip("Stop sharing…").onClick(() => new StopSharingModal(this.app, plugin, folder.path).open()),
+          ),
+      });
     }
+    items.push({
+      type: "list",
+      heading: "Shared folders",
+      emptyState: "No shared folders yet.",
+      addItem: canShare
+        ? {
+            name: "Share folder…",
+            action: () =>
+              new FolderSuggestModal(this.app, (folder) => new ShareFolderModal(this.app, plugin, folder.path).open()).open(),
+          }
+        : undefined,
+      items: folders,
+    });
+    const vault: SettingDefinition[] = [];
     if (!plugin.isSender() && plugin.settings.vaultId) {
-      containerEl.createEl("p", { text: "This vault is shared from another device. This device only reads." });
+      vault.push({ id: "other-device", name: "", desc: "This vault is shared from another device. This device only reads." });
     }
     if (plugin.settings.folders.length > 0 || plugin.engine.sentPaths().length > 0) {
-      new Setting(containerEl)
-        .setName("Remove this vault from MindGraph")
-        .addButton((b) => b.setButtonText("Remove vault…").setWarning().onClick(() => new RemoveVaultModal(this.app, plugin).open()));
+      vault.push({
+        name: "Remove this vault from MindGraph",
+        render: (s) =>
+          void s.addButton((b) => b.setButtonText("Remove vault…").setDestructive().onClick(() => new RemoveVaultModal(this.app, plugin).open())),
+      });
     }
+    if (vault.length > 0) items.push({ type: "group", items: vault });
+    return items;
   }
 
-  private cloud(el: HTMLElement): void {
+  private cloud(): SettingDefinition {
     const plugin = this.plugin;
     const state = plugin.signIn.kind;
-    const s = new Setting(el);
     if (plugin.isSignedIn()) {
-      s.setDesc("Signed in").addButton((b) => b.setButtonText("Sign out").onClick(() => new SignOutModal(this.app, plugin).open()));
-    } else if (state === "signing_in") {
-      s.setDesc("Signing in… Continue in your browser.").addButton((b) => b.setButtonText("Cancel").onClick(() => plugin.cancelSignIn()));
-    } else {
-      const desc = state === "failed" ? "Sign-in didn't finish." : plugin.engine.snapshot().blockers.includes("signed_out") ? "You're signed out of MindGraph." : "";
-      s.setDesc(desc).addButton((b) => b.setButtonText("Sign in").setCta().onClick(() => void plugin.signInToCloud()));
+      return {
+        name: "MindGraph Cloud",
+        desc: "Signed in",
+        render: (s) => void s.addButton((b) => b.setButtonText("Sign out").onClick(() => new SignOutModal(this.app, plugin).open())),
+      };
     }
+    if (state === "signing_in") {
+      return {
+        name: "MindGraph Cloud",
+        desc: "Signing in… Continue in your browser.",
+        render: (s) => void s.addButton((b) => b.setButtonText("Cancel").onClick(() => plugin.cancelSignIn())),
+      };
+    }
+    const desc = state === "failed" ? "Sign-in didn't finish." : plugin.engine.snapshot().blockers.includes("signed_out") ? "You're signed out of MindGraph." : "";
+    return {
+      name: "MindGraph Cloud",
+      desc,
+      render: (s) => void s.addButton((b) => b.setButtonText("Sign in").setCta().onClick(() => void plugin.signInToCloud())),
+    };
   }
 
-  private server(el: HTMLElement): void {
+  private server(): SettingDefinition[] {
     const plugin = this.plugin;
-    let url = plugin.settings.serverUrl;
-    let key = "";
     if (plugin.hasServerKey() && plugin.settings.serverUrl && !plugin.serverMoved()) {
-      new Setting(el).setDesc(plugin.settings.serverUrl).addButton((b) => b.setButtonText("Sign out").onClick(() => new SignOutModal(this.app, plugin).open()));
-      return;
+      return [
+        {
+          name: "Server",
+          desc: plugin.settings.serverUrl,
+          render: (s) => void s.addButton((b) => b.setButtonText("Sign out").onClick(() => new SignOutModal(this.app, plugin).open())),
+        },
+      ];
     }
-    if (plugin.serverMoved()) el.createEl("p", { text: "The server address changed. Connect again to use it." });
-    new Setting(el).setName("Server URL").addText((t) => t.setPlaceholder("https://").setValue(url).onChange((v) => (url = v)));
-    new Setting(el).setName("API key").addText((t) => {
-      t.inputEl.type = "password";
-      t.onChange((v) => (key = v));
-    });
-    const status = el.createEl("p");
-    new Setting(el).addButton((b) =>
-      b
-        .setButtonText("Connect")
-        .setCta()
-        .onClick(async () => {
-          const valid = validServerUrl(url);
-          if (!valid || !key.trim()) {
-            status.setText("Use an https address and an API key.");
-            return;
-          }
-          plugin.settings.serverUrl = valid;
-          plugin.setServerKey(key, valid);
-          plugin.ensureVaultIdentity();
-          await plugin.saveSettings();
-          await plugin.engine.checkAll();
-        }),
+    const form = this.form;
+    if (!form.url) form.url = plugin.settings.serverUrl;
+    const rows: SettingDefinition[] = [];
+    if (plugin.serverMoved()) rows.push({ id: "moved", name: "", desc: "The server address changed. Connect again to use it." });
+    rows.push(
+      {
+        name: "Server URL",
+        render: (s) => void s.addText((t) => t.setPlaceholder("https://").setValue(form.url).onChange((v) => (form.url = v))),
+      },
+      {
+        name: "API key",
+        render: (s) =>
+          void s.addText((t) => {
+            t.inputEl.type = "password";
+            t.setValue(form.key).onChange((v) => (form.key = v));
+          }),
+      },
+      {
+        id: "connect",
+        name: "",
+        desc: form.status,
+        render: (s) =>
+          void s.addButton((b) =>
+            b
+              .setButtonText("Connect")
+              .setCta()
+              .onClick(async () => {
+                const valid = validServerUrl(form.url);
+                if (!valid || !form.key.trim()) {
+                  form.status = "Use an https address and an API key.";
+                  s.setDesc(form.status);
+                  return;
+                }
+                plugin.settings.serverUrl = valid;
+                plugin.setServerKey(form.key, valid);
+                this.form = { url: "", key: "", status: "" };
+                plugin.ensureVaultIdentity();
+                await plugin.saveSettings();
+                await plugin.engine.checkAll();
+                this.update();
+              }),
+          ),
+      },
     );
+    return rows;
   }
 }
 
@@ -604,9 +664,9 @@ export class ShareFolderModal extends Modal {
       radio.checked = this.level === level;
       radio.addEventListener("change", () => (this.level = level));
       row.createEl("strong", { text: ` ${name}` });
-      row.createEl("div", { text: what });
+      row.createDiv({ text: what });
       const cost = costLine(where, level, credits);
-      if (cost) row.createEl("div", { cls: "mindgraph-muted", text: cost });
+      if (cost) row.createDiv({ cls: "mindgraph-muted", text: cost });
     };
     option("full", "Full", "Search, plus people, decisions and conflicts.");
     option("search", "Search only", "Finds notes by meaning.");
@@ -650,7 +710,7 @@ export class StopSharingModal extends Modal {
       .addButton((b) =>
         b
           .setButtonText("Stop sharing")
-          .setWarning()
+          .setDestructive()
           .onClick(async () => {
             status.setText(`Removing ${n.toLocaleString()} notes from MindGraph…`);
             await this.plugin.stopSharing(this.folder);
@@ -682,7 +742,7 @@ export class RemoveVaultModal extends Modal {
       .addButton((b) =>
         b
           .setButtonText("Remove vault")
-          .setWarning()
+          .setDestructive()
           .onClick(async () => {
             await this.plugin.stopSharingAll();
             const left = this.plugin.engine.sentPaths().length + this.plugin.engine.pendingCount();
@@ -714,7 +774,7 @@ export class SignOutModal extends Modal {
       .addButton((b) =>
         b
           .setButtonText("Remove notes")
-          .setWarning()
+          .setDestructive()
           .onClick(async () => {
             status.setText("Removing notes from MindGraph…");
             if (await this.plugin.leaveDestination(true)) this.close();

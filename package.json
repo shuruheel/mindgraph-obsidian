@@ -1,6 +1,6 @@
 {
   "name": "mindgraph-obsidian",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "MindGraph for Obsidian: share chosen folders with MindGraph and see what relates to the note you're writing.",
   "license": "MIT",
@@ -9,18 +9,21 @@
     "dev": "node esbuild.config.mjs",
     "build": "tsc --noEmit && node esbuild.config.mjs production",
     "lint": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "lint:directory": "eslint ."
   },
   "dependencies": {
-    "mindgraph": "github:shuruheel/mindgraph-ts#728bfe0b8c87940f264e35c8fe48d56510e984c4"
+    "mindgraph": "^0.23.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "builtin-modules": "^4.0.0",
     "esbuild": "0.28.2",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
     "happy-dom": "^20.14.6",
     "obsidian": "1.16.0",
     "typescript": "^5.9.0",
+    "typescript-eslint": "^8.76.0",
     "vitest": "^3.2.4"
   }
 }

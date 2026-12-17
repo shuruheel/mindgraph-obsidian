@@ -360,9 +360,9 @@ export class SyncEngine {
         vaultId,
         spaceUid: dest.spaceUid,
         rules: this.deps.rules(),
-        sha256: this.deps.sha256,
-        newId: this.deps.newId,
-        now: this.deps.now,
+        sha256: (text) => this.deps.sha256(text),
+        newId: () => this.deps.newId(),
+        now: () => this.deps.now(),
         send: canSend,
         // D15: a share takes the newest notes first; the rest follow next pass.
         firstShareCap: FIRST_SHARE_CAP,
