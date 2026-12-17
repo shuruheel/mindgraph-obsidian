@@ -192,7 +192,6 @@ export default class MindGraphPlugin extends Plugin {
   private linkCheck(): ((path: string) => boolean) | undefined {
     const adapter = this.app.vault.adapter;
     if (!Platform.isDesktopApp || !(adapter instanceof FileSystemAdapter)) return undefined;
-    // eslint-disable-next-line @typescript-eslint/no-require-imports -- desktop only, guarded above
     const fs = require("fs") as typeof import("fs");
     return linkCheck(adapter.getBasePath(), (p) => fs.realpathSync(p), Platform.isMacOS || Platform.isWin);
   }
@@ -303,7 +302,7 @@ export default class MindGraphPlugin extends Plugin {
     } catch (error) {
       throw withStatus(error); // offline or signed out, not "unknown"
     }
-    if (res.status === 401) throw { status: 401 };
+    if (res.status === 401) throw Object.assign(new Error("signed out"), { status: 401 });
     if (!res.ok) return null;
     const body = (await res.json()) as { member_count?: unknown };
     return typeof body.member_count === "number" ? body.member_count : null;
@@ -504,7 +503,7 @@ export default class MindGraphPlugin extends Plugin {
 
   private notifyBlocker(blocker: Blocker): void {
     const make = (text: string, action?: { label: string; run: () => void }) => {
-      const frag = document.createDocumentFragment();
+      const frag = createFragment();
       frag.createSpan({ text });
       if (action) {
         const button = frag.createEl("button", { text: action.label });
@@ -546,7 +545,7 @@ export default class MindGraphPlugin extends Plugin {
         if (!file || file.extension !== "md") return false;
         if (!checking) {
           // The only write the plugin makes to the vault (invariant 3).
-          void this.app.fileManager.processFrontMatter(file, (front) => {
+          void this.app.fileManager.processFrontMatter(file, (front: Record<string, unknown>) => {
             front.mindgraph = "private";
           });
         }
@@ -562,7 +561,7 @@ export default class MindGraphPlugin extends Plugin {
         const flag = String(front?.mindgraph ?? "").toLowerCase();
         if (!file || (flag !== "private" && flag !== "skip")) return false;
         if (!checking) {
-          void this.app.fileManager.processFrontMatter(file, (fm) => {
+          void this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
             delete fm.mindgraph;
           });
         }

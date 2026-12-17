@@ -33,8 +33,9 @@ function headerRecord(init: HeadersInit | undefined): Record<string, string> {
   return out;
 }
 
-function abortError(signal: AbortSignal): unknown {
-  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new DOMException("The operation was aborted.", "AbortError");
 }
 
 export function requestUrlFetch(requestUrl: RequestUrlLike) {
@@ -42,7 +43,11 @@ export function requestUrlFetch(requestUrl: RequestUrlLike) {
     const signal = init.signal ?? undefined;
     if (signal?.aborted) throw abortError(signal);
     const headers = headerRecord(init.headers);
-    const body = typeof init.body === "string" ? init.body : init.body == null ? undefined : String(init.body);
+    if (init.body != null && typeof init.body !== "string") {
+      // The SDK sends JSON text; anything else would be mangled, so refuse it.
+      throw new TypeError("requestUrl adapter sends string bodies only");
+    }
+    const body = init.body ?? undefined;
     const call = requestUrl({
       url: input,
       method: init.method ?? "GET",
@@ -66,9 +71,9 @@ export function requestUrlFetch(requestUrl: RequestUrlLike) {
           signal.removeEventListener("abort", onAbort);
           resolve(res);
         },
-        (err) => {
+        (err: unknown) => {
           signal.removeEventListener("abort", onAbort);
-          reject(err);
+          reject(err instanceof Error ? err : new Error(String(err)));
         },
       );
     });

@@ -160,7 +160,7 @@ export async function pollForCode(
 ): Promise<Authorized> {
   const interval = opts.intervalMs ?? 2000;
   const deadline = Date.now() + (opts.timeoutMs ?? 10 * 60 * 1000);
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => window.setTimeout(r, ms)));
   const url = `${pending.dashboard}/api/connect/device?state=${encodeURIComponent(pending.state)}`;
   while (Date.now() < deadline) {
     if (opts.cancelled?.()) throw new SignInError("Sign-in cancelled.", "cancelled");

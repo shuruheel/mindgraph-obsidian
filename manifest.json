@@ -1,8 +1,8 @@
 {
   "id": "mindgraph",
   "name": "MindGraph",
-  "version": "0.2.1",
-  "minAppVersion": "1.11.4",
+  "version": "0.2.2",
+  "minAppVersion": "1.13.0",
   "description": "Share chosen folders with MindGraph and see what relates to the note you're writing.",
   "author": "MindGraph",
   "authorUrl": "https://mindgraph.cloud",
